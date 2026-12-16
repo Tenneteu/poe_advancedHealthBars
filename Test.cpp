@@ -1,0 +1,178 @@
+#include "DecayProbe.cpp"
+#include <iostream>
+#define CHECK(x) if(!(x)){std::cerr<<"FAILED "<<#x<<" at "<<__LINE__<<std::endl;return 1;}
+static int value=10, areaId=4, watched=0, exists=1;
+#pragma comment(lib,"d3d11.lib")
+int main(int argc,char** argv) {
+    HostAbi host{};
+    bars::Meter meter;
+    Buff sr; sr.Name="soulrend"; sr.SourceEntityId=662; sr.TotalTime=1.5f;
+    Buff gain; gain.Name="decay_gain";
+    for(int i=0;i<11;++i) {
+        sr.TimeLeft=1.5f-i*.1f;
+        meter.sample(4000-200*i,{sr,gain},662);
+    }
+    CHECK(meter.span==0);
+    for(int i=0;i<11;++i) {
+        sr.TimeLeft=1.5f-i*.1f;
+        meter.sample(4000-200*i,{sr},662);
+    }
+    meter.sample(0,{sr},662);
+    CHECK(meter.span==1 && meter.rate==2000 && meter.duration==1.5f);
+    bars::Options cfg;cfg.rate=meter.rate;cfg.duration=meter.duration;
+    CHECK(cfg.fill(-1)==0 && cfg.fill(0)==0 && cfg.fill(1500)==.5f && cfg.fill(4000)==1);
+    meter={};
+    for(int i=0;i<12;++i) {
+        sr.TimeLeft=1.5f-(i%4)*.1f;
+        meter.sample(4000-200*i,{sr},662);
+    }
+    CHECK(meter.span==0);
+    std::cout<<"PASS - bar fill and calibration, gain, depletion and refresh guards\n";
+    host.version=PLUGIN_SDK_VERSION; host.size_bytes=sizeof(host);
+    host.game.is_in_game=[](){return 1;};
+    host.game.get_snapshot=[](SnapshotAbi* a){a->area_change_counter=areaId; a->player_components.actor=1;};
+    host.entities.get_player=[](EntityInfoAbi*,ComponentAddressesAbi* c){c->actor=1;};
+    host.entities.watch=[](uint32_t){++watched;};
+    host.entities.unwatch=[](uint32_t){--watched;};
+    host.entities.find_by_id=[](uint32_t id,EntityInfoAbi* e,ComponentAddressesAbi* c){
+        e->is_valid=1; e->id=id; e->entity_type=PSDK_ENTITY_TYPE_MONSTER; e->hp_current=250;
+        c->stats=2; c->buffs=3; return exists;
+    };
+    host.memory.read_string=[](uintptr_t addr,char* out,size_t n){
+        const char* s=addr==1?"Soul Rend":addr==2?"Decay":"Fire";
+        if(out) strcpy_s(out,n,s);
+        return strlen(s)+1;
+    };
+    host.components.enumerate_buffs=[](uintptr_t,PsdkBuffVisitorFn cb,void* u){
+        BuffAbi b{}; b.name_addr=2; b.charges=1; b.effectiveness=short(value); cb(&b,u); cb(&b,u);
+    };
+    host.components.enumerate_stats=[](uintptr_t,PsdkStatVisitorFn cb,void* u){
+        cb(417,value,PSDK_STAT_SOURCE_BUFFS,u);
+    };
+    host.components.enumerate_active_skills=[](uintptr_t,PsdkActiveSkillVisitorFn cb,void* u){
+        ActiveSkillAbi s{}; s.name_addr=1; s.skill_details_addr=10; cb(&s,u); s.name_addr=3; cb(&s,u);
+    };
+    host.enumerate_skill_stats=[](uintptr_t,PsdkSkillStatVisitorFn cb,void* u){cb(1,111,123456,u);};
+    HMODULE module=LoadLibraryW(L"Plugins\\DecayProbe\\DecayProbe.dll");
+    CHECK(module);
+    auto make=reinterpret_cast<decltype(&CreatePlugin)>(GetProcAddress(module,"CreatePlugin"));
+    auto attach=reinterpret_cast<decltype(&PluginSDK_AttachHost)>(GetProcAddress(module,"PluginSDK_AttachHost"));
+    auto destroy=reinterpret_cast<decltype(&DestroyPlugin)>(GetProcAddress(module,"DestroyPlugin"));
+    CHECK(make && attach && destroy);
+    auto plugin=make();
+    attach(plugin,&host,".");
+    CHECK(std::string(plugin->GetName())=="Advanced Health Bars");
+    cfg.damagePerPoint=10;
+    CHECK(cfg.coverageFill(1000,10000)==1 && cfg.coverageFill(1000,20000)==.5f);
+    CHECK(cfg.singleCovers(1000,10000,0) && !cfg.singleCovers(1000,10000,1));
+    CHECK(cfg.coverageFill(4000,40000)==1 && !cfg.singleCovers(4000,40000,0));
+    cfg.margin=20;
+    CHECK(std::abs(cfg.coverageFill(1000,10000)-.8f)<.001f);
+    CHECK(cfg.coverageFill(-1,500)==0);
+    std::cout<<"PASS - HP coverage, shield, single debuff cap and margin\n";
+    plugin->OnEnable(true); plugin->DrawUI(); plugin->OnDisable(); destroy(plugin);
+    FreeLibrary(module);
+    std::cout<<"PASS - DLL load, attach, lifecycle and unload\n";
+    Probe p;
+    PluginSDK_AttachHost(&p,&host,".");
+    p.scan(); p.begin(7); p.tick(p.start); p.tick(p.start);
+    CHECK(p.count==1 && watched==1 && p.effects.size()==2 && p.matched==1);
+    CHECK(p.data.find("skill\tSoul Rend#1@slot0\t1\t111\t123456")!=std::string::npos);
+    value=200; p.tick(p.next); value=5; p.tick(p.next);
+    CHECK(p.ranges.at(Key(1,417)).changes==2 && p.effects.front().Effectiveness==5);
+    exists=0; p.tick(p.next); CHECK(!p.running && !watched && p.count==3);
+    p.save(); CHECK(p.saved.find("Saved")==0);
+    std::ifstream in(p.saved.substr(9),std::ios::binary);
+    std::ostringstream result; result<<in.rdbuf(); CHECK(result.str()==p.data);
+    p.data.clear(); host.enumerate_skill_stats=nullptr;
+    p.begin(0); p.tick(p.next); CHECK(p.matched==1 && p.skillRows.empty());
+    ++areaId; p.tick(p.next); CHECK(!p.running && p.state=="Area changed");
+    p.data.clear(); p.scan(); p.begin(0); p.tick(p.start+std::chrono::seconds(46)); CHECK(!p.running);
+    std::cout<<"PASS - synthetic SDK, raw effects, target loss, stat changes, skill sets, TSV, area change, timeout\n";
+    host.entities.enumerate=[](PsdkEntityVisitorFn cb,void* u){
+        ComponentAddressesAbi c{}; c.stats=2; c.buffs=3;
+        for(int i=468;i<=475;++i){
+            EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.id=i;e.is_valid=1;
+            e.hp_current=e.hp_max=17058; e.world_x=500;e.world_y=500;
+            if(i==473)e.is_sleeping=1;
+            if(i==474)e.entity_state=PSDK_ENTITY_STATE_MONSTER_FRIENDLY;
+            if(i==475)e.world_x=-20;
+            cb(&e,&c,u);
+        }
+    };
+    host.render.world_to_screen=[](float x,float y,float,float* sx,float* sy){*sx=x;*sy=y;return 1;};
+    auto ig=ImGui::CreateContext();
+    auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1920,1080};
+    unsigned char* pixels=nullptr; int w,h;
+    io.Fonts->GetTexDataAsRGBA32(&pixels,&w,&h);
+    host.imgui_context=ig;
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    if(argc>1) {
+        CHECK(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,
+              D3D11_SDK_VERSION,&device,nullptr,nullptr)));
+        host.d3d_device=device.Get();
+    }
+    Probe b;
+    PluginSDK_AttachHost(&b,&host,argc>1?argv[1]:".");
+    b.overlay.opt.enabled=true;
+    ImGui::NewFrame();
+    b.DrawUI();
+    CHECK(b.overlay.visible==1 && b.overlay.overlaps==4);
+    b.overlay.opt.merge=false;
+    b.DrawUI();
+    CHECK(b.overlay.visible==5);
+    ImGui::Begin("Settings");b.DrawSettings();ImGui::End();
+    ImGui::Render();CHECK(ImGui::GetDrawData()->TotalVtxCount>0);
+    std::cout<<"PASS - ImGui, overlap grouping, separate IDs and filtering\n";
+    if(argc>1) {
+        auto& atlas=b.overlay.atlas;
+        CHECK(atlas.view && atlas.cells.at("soulrend")==754 && atlas.cells.at("withered")==2);
+        std::cout<<"PASS - loaded local debuff atlas via D3D11 WARP\n";
+        for(int file=2;file<argc;++file) {
+            std::ifstream src(argv[file]); CHECK(src);
+            std::string line,ms;
+            std::vector<Buff> buffs;
+            Entity e{};int raw=-1,frames=0,peak=-1,maxWither=0;
+            bool drained=false;
+            auto emit=[&]{
+                if(ms.empty())return;
+                bars::Status st;
+                bars::aggregate(st,buffs,atlas);
+                if(st.tracker)st.decay=raw;
+                for(auto& icon:st.icons) {
+                    if(icon.name=="withered")maxWither=std::max(maxWither,icon.count);
+                    if(icon.name=="soulrend" && st.decay==0 && peak>0)drained=true;
+                }
+                peak=std::max(peak,st.decay);
+                ImGui::NewFrame();
+                b.overlay.paint(ImGui::GetBackgroundDrawList(),e,st,500,450,1,true);
+                ImGui::Render();
+                ++frames;
+                buffs.clear();raw=-1;
+            };
+            std::getline(src,line);
+            while(std::getline(src,line)){
+                std::istringstream row(line);
+                std::string v[14]; for(auto& t:v)std::getline(row,t,'\t');
+                if(v[0]!=ms){emit();ms=v[0];}
+                e.Id=std::stoul(v[1]);e.CurrentHP=std::stoi(v[2]);e.MaxHP=std::max(e.CurrentHP,e.MaxHP);
+                if(v[4]=="effect"){
+                    Buff eff;eff.Name=v[5];eff.Charges=short(std::stoi(v[9]));eff.TimeLeft=std::stof(v[11]);
+                    buffs.push_back(eff);
+                }
+                if(v[4]=="enemy" && v[5]=="0" && v[7]==std::to_string(bars::decayKey))raw=std::stoi(v[8]);
+            }
+            emit();
+            CHECK(frames>0);
+            if(e.Id==395 || e.Id==470) {CHECK(maxWither==6);}
+            if(e.Id==473) {CHECK(frames==397 && peak==4220 && maxWither==5);}
+            if(e.Id==494) {CHECK(frames==591 && peak==4515 && maxWither==3);}
+            if(e.Id==395) {CHECK(peak==5304 && frames==109);}
+            if(e.Id==470) {CHECK(peak==227 && drained && frames==83);}
+            std::cout<<"PASS - replay target "<<e.Id<<" frames "<<frames<<" peak "<<peak
+                     <<" drained "<<drained<<" max Wither "<<maxWither<<"\n";
+        }
+    }
+    b.OnDisable();
+    ImGui::DestroyContext(ig);
+}

@@ -1,0 +1,15 @@
+captures/
+Plugins/
+*.dll
+*.exe
+*.zip
+*.tsv
+*.ini
+*.csv
+*.log
+*.obj
+*.exp
+*.lib
+*.pdb
+.vs/
+*.user
