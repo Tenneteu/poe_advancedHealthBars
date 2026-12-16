@@ -188,7 +188,7 @@ struct Probe final: Plugin {
         if(!running || !hud) return;
         ImGui::SetNextWindowPos({18,170},ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.82f);
-        if(ImGui::Begin("##DecayProbeLive",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs|
+        if(ImGui::Begin("##poe_advancedHealthBarsLive",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs|
                        ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
             ImGui::TextColored({0.77f,0.64f,1,1},"DECAY PROBE    %.1fs / 45s",elapsed/1000.);
             if(id) ImGui::Text("#%u   HP %d   ES %d   Stats %d",id,hp,es,stats);
@@ -205,7 +205,7 @@ struct Probe final: Plugin {
         if(!HostCompatible()) { ImGui::TextUnformatted("Incompatible host SDK"); return; }
         auto now=Clock::now();
         tick(now);
-        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.4.0");
+        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.4.1");
         overlay.menu(ctx(),DirectoryPath());
         ImGui::TextUnformatted("Diagnostic recorder");
         if(id && !data.empty()) {
@@ -278,6 +278,6 @@ struct Probe final: Plugin {
 };
 extern "C" PLUGIN_API Plugin* CreatePlugin() { return new Probe; }
 extern "C" PLUGIN_API void DestroyPlugin(Plugin* p) { delete p; }
-POEFIXER_PLUGIN_INFO("DecayProbe","Advanced Health Bars","0.4.0","Local",
+POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","0.4.1","Local",
     "Enemy health bars, debuffs, estimated Decay coverage and the Soulrend recorder.")
 

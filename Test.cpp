@@ -1,4 +1,4 @@
-#include "DecayProbe.cpp"
+#include "poe_advancedHealthBars.cpp"
 #include <iostream>
 #define CHECK(x) if(!(x)){std::cerr<<"FAILED "<<#x<<" at "<<__LINE__<<std::endl;return 1;}
 static int value=10, areaId=4, watched=0, exists=1;
@@ -53,7 +53,7 @@ int main(int argc,char** argv) {
         ActiveSkillAbi s{}; s.name_addr=1; s.skill_details_addr=10; cb(&s,u); s.name_addr=3; cb(&s,u);
     };
     host.enumerate_skill_stats=[](uintptr_t,PsdkSkillStatVisitorFn cb,void* u){cb(1,111,123456,u);};
-    HMODULE module=LoadLibraryW(L"Plugins\\DecayProbe\\DecayProbe.dll");
+    HMODULE module=LoadLibraryW(L"Plugins\\poe_advancedHealthBars\\poe_advancedHealthBars.dll");
     CHECK(module);
     auto make=reinterpret_cast<decltype(&CreatePlugin)>(GetProcAddress(module,"CreatePlugin"));
     auto attach=reinterpret_cast<decltype(&PluginSDK_AttachHost)>(GetProcAddress(module,"PluginSDK_AttachHost"));
