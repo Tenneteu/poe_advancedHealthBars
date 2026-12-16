@@ -30,6 +30,11 @@ static std::string normalized(std::string s) {
 }
 struct Candidate { uint32_t id; int hp,maxhp,rarity; float distance,x,y; std::string name,flags; };
 struct Probe final: Plugin {
+    bool groupMode=false,groupRun=false;
+    std::set<uint32_t> roster;
+    std::string groupSummary;
+    uint32_t candidate=0;
+    int lostFrames=0;
     bars::Overlay overlay;
     bars::Meter meter;
     int currentPool=-1;
@@ -75,7 +80,7 @@ struct Probe final: Plugin {
         if(owned) ctx()->Entities.Unwatch(id);
         owned=running=false; state=reason;
     }
-    void OnDisable() override { stop("Disabled"); overlay.cache.clear(); overlay.atlas={}; }
+    void OnDisable() override { stop("Disabled"); overlay.clear(); overlay.atlas={}; }
     void begin(uint32_t target) {
         if(running || !data.empty()) return;
         if(!ctx()->Game.IsInGame() || ctx()->Game.GetAreaChangeCounter()!=area) {
@@ -83,19 +88,95 @@ struct Probe final: Plugin {
         }
         id=target;
         meter={}; currentPool=-1;
-        owned=id && !ctx()->Entities.IsWatched(id);
+        groupRun=groupMode && id;
+        roster.clear();groupSummary.clear();candidate=0;lostFrames=0;
+        owned=id && !groupRun && !ctx()->Entities.IsWatched(id);
         if(owned) ctx()->Entities.Watch(id);
         count=stats=matched=hp=es=0; elapsed=0;
         ranges.clear(); effects.clear(); skillRows.clear(); saved.clear();
         data="ms\ttarget\thp\tes\ttype\tname_or_source\tset_or_instance\tstat_id\traw_value\tcharges\teffectiveness\tleft_s\ttotal_s\tsource_entity\n";
         start=next=Clock::now(); running=true; state="Recording";
+        if(groupRun) {
+            data="ms\tanchor\tid\tpresent\tpreferred\teligible\tpath\tsubtype\tstate\treaction\trarity\tsleeping\tgrid_x\tgrid_y\tworld_x\tworld_y\tworld_z\theight\thp\tmax_hp\tes\tmax_es\tflags_valid\ttargetable\thighlightable\ttargeted\thidden\tlife_group\tbuff_group\tstats_group\trender_group\ttarget_group\tdecay\teffects\n";
+            tick(start);
+        }
+    }
+    void sampleGroup() {
+        auto snap=ctx()->Game.GetSnapshot(EntityType::Monster);
+        if(snap.AreaChangeCounter!=area) return stop("Area changed");
+        std::map<uint32_t,const Entity*> byId;
+        for(auto& e:snap.Entities) if(e.Id && e.IsValid) byId.emplace(e.Id,&e);
+        if(roster.empty()) {
+            if(!byId.contains(id)) return stop("Target lost before first sample");
+            auto& anchor=*byId.at(id);
+            roster.insert(id);
+            for(auto& [key,ptr]:byId) {
+                auto& e=*ptr;
+                if(key==id || e.EntityState==EntityState::MonsterFriendly || !bars::positioned(e)) continue;
+                bool nearby=std::hypot(e.GridPositionX-anchor.GridPositionX,e.GridPositionY-anchor.GridPositionY)<=1.f;
+                bool sameWorld=e.WorldX==anchor.WorldX && e.WorldY==anchor.WorldY && e.WorldZ==anchor.WorldZ;
+                if(nearby && ((e.Path==anchor.Path && e.MaxHP==anchor.MaxHP) || sameWorld))roster.insert(key);
+            }
+        }
+        // Freeze IDs at acquisition, even if they split, die or leave the snapshot.
+        // Per-snapshot aliases preserve equality without storing host addresses.
+        std::map<uintptr_t,int> aliases;
+        auto alias=[&](uintptr_t address){
+            if(!address)return 0;
+            return aliases.try_emplace(address,int(aliases.size())+1).first->second;
+        };
+        std::map<uint32_t,Targetable> flags;
+        std::ostringstream stream,summary;
+        stream.imbue(std::locale::classic()); stream.precision(9);
+        int alive=0;
+        candidate=0;
+        for(auto key:roster) if(byId.contains(key)) {
+            const auto& e=*byId.at(key);
+            if(e.CurrentHP>0)++alive;
+            auto& a=flags[key];
+            if(e.Components.Targetable)a=ctx()->Components.ReadTargetable(e.Components.Targetable);
+            if(!bars::eligible(e) || (a.Valid && a.HiddenFromPlayer))continue;
+            if(!candidate || bars::priority(e,a)>bars::priority(*byId.at(candidate),flags.at(candidate))) candidate=key;
+        }
+        for(auto key:roster) {
+            stream<<elapsed<<'\t'<<id<<'\t'<<key<<'\t';
+            if(!byId.contains(key)){stream<<"0\n";summary<<"#"<<key<<"   missing\n";continue;}
+            auto& e=*byId.at(key); auto& a=flags.at(key); auto& c=e.Components;
+            int pool=-1;
+            if(c.Stats) for(auto& st:ctx()->Components.EnumerateStats(c.Stats))
+                if(st.Key==bars::decayKey && st.Source==StatSource::Items)pool=st.Value;
+            if(key==id){hp=e.CurrentHP;es=e.CurrentES;}
+            stream<<"1\t"<<(key==candidate)<<'\t'<<(bars::eligible(e)&&!(a.Valid&&a.HiddenFromPlayer))<<'\t'
+                <<clean(winrt::to_string(winrt::hstring(e.Path)))<<'\t'<<int(e.EntitySubtype)<<'\t'<<int(e.EntityState)
+                <<'\t'<<e.Reaction<<'\t'<<e.Rarity<<'\t'<<e.IsSleeping<<'\t'<<e.GridPositionX<<'\t'<<e.GridPositionY
+                <<'\t'<<e.WorldX<<'\t'<<e.WorldY<<'\t'<<e.WorldZ<<'\t'<<e.ModelBoundsZ<<'\t'<<e.CurrentHP
+                <<'\t'<<e.MaxHP<<'\t'<<e.CurrentES<<'\t'<<e.MaxES<<'\t'<<a.Valid<<'\t'<<a.IsTargetable
+                <<'\t'<<a.IsHighlightable<<'\t'<<a.IsTargetedByPlayer<<'\t'<<a.HiddenFromPlayer
+                <<'\t'<<alias(c.Life)<<'\t'<<alias(c.Buffs)<<'\t'<<alias(c.Stats)<<'\t'<<alias(c.Render)
+                <<'\t'<<alias(c.Targetable)<<'\t';
+            if(pool>=0) stream<<pool;
+            stream<<'\t';
+            if(c.Buffs) for(auto& b:ctx()->Components.EnumerateBuffs(c.Buffs))
+                stream<<clean(b.Name)<<':'<<b.Charges<<':'<<b.Effectiveness<<':'<<b.TimeLeft<<':'<<b.SourceEntityId<<';';
+            stream<<'\n';
+            summary<<(key==candidate?"* ":"  ")<<"#"<<key<<"  HP "<<e.CurrentHP<<"  ES "<<e.CurrentES
+                <<"  D "<<(pool>=0?std::to_string(pool):"-")
+                <<(!a.Valid?"  unknown":a.HiddenFromPlayer?"  hidden":a.IsTargetedByPlayer?"  targeted":a.IsTargetable?"  targetable":"  untargetable")<<'\n';
+        }
+        groupSummary=summary.str();
+        auto chunk=stream.str();
+        if(data.size()+chunk.size()>32*1024*1024)return stop("32 MiB limit reached");
+        data+=chunk;++count;
+        lostFrames=alive?0:lostFrames+1;
+        if(lostFrames>=3)stop("Group gone");
     }
     void tick(Clock::time_point now) {
         if(!running || now<next) return;
-        next=now+std::chrono::milliseconds(id?25:100);
+        next=now+std::chrono::milliseconds(groupRun?100:id?25:100);
         elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(now-start).count();
         if(elapsed>=45000) return stop("45 seconds complete");
         if(!ctx()->Game.IsInGame() || area!=ctx()->Game.GetAreaChangeCounter()) return stop("Area changed");
+        if(groupRun)return sampleGroup();
         ComponentAddresses comp{};
         if(id) {
             auto enemy=ctx()->Entities.FindById(id);
@@ -172,7 +253,7 @@ struct Probe final: Plugin {
             if(dir.empty()) { saved="No plugin directory supplied"; return; }
             dir/="captures";
             std::filesystem::create_directories(dir);
-            auto file="Decay-"+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+            auto file=(groupRun?"Group-":"Decay-")+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count())+".tsv";
             std::ofstream out(dir/file,std::ios::binary);
             out<<data; out.close();
@@ -183,18 +264,23 @@ struct Probe final: Plugin {
         tick(Clock::now());
         if(!HostCompatible() || !ctx()->ImGuiContext) return;
         ImGui::SetCurrentContext(static_cast<ImGuiContext*>(ctx()->ImGuiContext));
-        if(overlay.opt.enabled)overlay.draw(ctx(),DirectoryPath(),running?id:0);
-        else {overlay.cache.clear();overlay.visible=overlay.overlaps=0;}
+        if(overlay.opt.enabled)overlay.draw(ctx(),DirectoryPath(),running?(groupRun?candidate:id):0);
+        else overlay.clear();
         if(!running || !hud) return;
         ImGui::SetNextWindowPos({18,170},ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.82f);
         if(ImGui::Begin("##poe_advancedHealthBarsLive",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs|
                        ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
+            if(groupRun) {
+                ImGui::TextColored({0.77f,0.64f,1,1},"GROUP    %.1fs / 45s    * preferred",elapsed/1000.);
+                ImGui::TextUnformatted(groupSummary.c_str());
+            } else {
             ImGui::TextColored({0.77f,0.64f,1,1},"DECAY PROBE    %.1fs / 45s",elapsed/1000.);
             if(id) ImGui::Text("#%u   HP %d   ES %d   Stats %d",id,hp,es,stats);
             ImGui::Text("Skill matches %d   Rows %zu",matched,skillRows.size());
             for(auto& b:effects) if(normalized(b.Name).find("decay")!=std::string::npos)
                 ImGui::Text("%s   Chg %d   Eff %d",b.Name.c_str(),b.Charges,b.Effectiveness);
+            }
         }
         ImGui::End();
     }
@@ -205,10 +291,10 @@ struct Probe final: Plugin {
         if(!HostCompatible()) { ImGui::TextUnformatted("Incompatible host SDK"); return; }
         auto now=Clock::now();
         tick(now);
-        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.4.1");
+        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.5.0");
         overlay.menu(ctx(),DirectoryPath());
         ImGui::TextUnformatted("Diagnostic recorder");
-        if(id && !data.empty()) {
+        if(id && !data.empty() && !groupRun) {
             if(currentPool>=0) ImGui::Text("Decay %d    Estimated coverage %.2f s",currentPool,currentPool/overlay.opt.rate);
             if(meter.span>0) {
                 ImGui::Text("Candidate %.1f Decay/s over %.3f s    Debuff %.3f s",meter.rate,meter.span,meter.duration);
@@ -223,6 +309,9 @@ struct Probe final: Plugin {
         ImGui::Checkbox("Show recording status in game",&hud);
         if(data.empty()) {
             if(now>=refresh) { scan(); refresh=now+std::chrono::seconds(1); }
+            ImGui::Checkbox("Record overlapping group",&groupMode);
+            if(groupMode) ImGui::TextWrapped("Click one matching row before attacking. Follow the initial IDs for 45 s. * marks a candidate only. Stop and save Group TSV.");
+            else {
             ImGui::Text("Skill filter   %s",filter.c_str());
             if(ImGui::BeginCombo("Skill override","Auto or select from active skills")) {
                 if(ImGui::Selectable("Auto - Soulrend")) filter="soulrend";
@@ -235,6 +324,7 @@ struct Probe final: Plugin {
                 ImGui::EndCombo();
             }
             if(ImGui::Button("Record skill only")) begin(0);
+            }
             ImGui::Separator();
             ImGui::TextWrapped("Select a monster to record for 45 seconds. Start before applying Decay.");
             if(targets.empty()) ImGui::TextDisabled("No live monsters in the current snapshot.");
@@ -250,7 +340,7 @@ struct Probe final: Plugin {
         if(running) {
             if(ImGui::Button("Stop recording")) stop("Stopped");
         } else {
-            if(ImGui::Button("Save TSV")) save();
+            if(ImGui::Button(groupRun?"Save Group TSV":"Save TSV")) save();
             ImGui::SameLine();
             if(ImGui::Button("Discard and reset")) ImGui::OpenPopup("Clear recording?");
             if(ImGui::BeginPopup("Clear recording?")) {
@@ -261,6 +351,11 @@ struct Probe final: Plugin {
                 ImGui::EndPopup();
             }
             ImGui::TextUnformatted(saved.c_str());
+        }
+        if(groupRun) {
+            ImGui::Text("Group anchored on #%u   %zu IDs   * preferred",id,roster.size());
+            ImGui::TextUnformatted(groupSummary.c_str());
+            return;
         }
         ImGui::Text("Target #%u   HP %d   ES %d   %d enemy stats",id,hp,es,stats);
         ImGui::Text("Skill matches %d   %zu raw rows",matched,skillRows.size());
@@ -278,6 +373,6 @@ struct Probe final: Plugin {
 };
 extern "C" PLUGIN_API Plugin* CreatePlugin() { return new Probe; }
 extern "C" PLUGIN_API void DestroyPlugin(Plugin* p) { delete p; }
-POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","0.4.1","Local",
+POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","0.5.0","Local",
     "Enemy health bars, debuffs, estimated Decay coverage and the Soulrend recorder.")
 

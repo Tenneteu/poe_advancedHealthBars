@@ -7,6 +7,8 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <set>
+#include <tuple>
+#include <string_view>
 #pragma comment(lib,"windowsapp.lib")
 #pragma comment(lib,"windowscodecs.lib")
 #pragma comment(lib,"ole32.lib")
@@ -76,7 +78,7 @@ struct Effect {
 };
 struct Status {
     int decay=-1;
-    bool tracker=false,hidden=false;
+    bool tracker=false;
     std::vector<Effect> icons;
     Clock::time_point sampled{};
     uint64_t seen=0;
@@ -111,6 +113,25 @@ inline bool eligible(const Entity& e) {
         e.MaxHP>0 && !e.IsSleeping && e.EntityState!=EntityState::MonsterFriendly &&
         e.EntityState!=EntityState::PinnacleBossHidden && e.EntityState!=EntityState::Useless;
 }
+// Compare snapshot values only. Never retain a host entity or component pointer.
+inline auto groupKey(const Entity& e) {
+    return std::tuple{e.WorldX,e.WorldY,e.WorldZ,e.GridPositionX,e.GridPositionY,
+        e.CurrentHP,e.MaxHP,e.CurrentES,e.MaxES,e.Rarity,std::wstring_view(e.Path)};
+}
+inline auto priority(const Entity& e,const Targetable& a) {
+    return std::tuple{a.Valid && a.IsTargetedByPlayer,a.Valid && a.IsTargetable,
+                      a.Valid && a.IsHighlightable,e.Components.Buffs!=0,
+                      e.Components.Stats!=0,UINT32_MAX-e.Id};
+}
+inline bool positioned(const Entity& e) {
+    return std::isfinite(e.WorldX) && std::isfinite(e.WorldY) && std::isfinite(e.WorldZ) &&
+           std::isfinite(e.GridPositionX) && std::isfinite(e.GridPositionY);
+}
+struct TargetHint {
+    Targetable flags{};
+    Clock::time_point deadline{};
+    uint64_t seen=0;
+};
 // Measure only a continuous, positive pool during a single player-owned debuff.
 // The debuff clock avoids counting menu time, paused frames and duplicate snapshots.
 struct Meter {
@@ -171,6 +192,8 @@ struct Overlay {
     Options opt;
     Atlas atlas;
     std::unordered_map<uint32_t,Status> cache;
+    std::unordered_map<uint32_t,TargetHint> hints;
+    void clear() { cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -205,7 +228,7 @@ struct Overlay {
         dl->AddText(font,size,{x+1,y+1},0xff000000,text);
         dl->AddText(font,size,{x,y},color,text);
     }
-    void paint(ImDrawList* dl,const Entity& e,const Status& s,float x,float y,float k,bool selected,int group=1) {
+    void paint(ImDrawList* dl,const Entity& e,const Status& s,float x,float y,float k,bool selected) {
         constexpr float widths[]={60,76,100,128},heights[]={5,6,7,9};
         constexpr ImU32 frames[]={IM_COL32(97,74,72,255),IM_COL32(114,159,253,255),
             IM_COL32(251,218,101,255),IM_COL32(246,131,55,255)};
@@ -245,10 +268,9 @@ struct Overlay {
                 label(dl,right+6*k,t+depth/2,13*k,lavender,s.decay<0?"?":"~");
             y=t+depth+1;
         }
-        if(opt.ids || selected || group>1 || r>=2) {
+        if(opt.ids || selected || r>=2) {
             std::string tag;
             if(opt.ids || selected) tag="#"+std::to_string(e.Id)+"  ";
-            if(group>1) tag+="x"+std::to_string(group)+"  ";
             if(r>=2) tag+=std::to_string(int(std::ceil(life*100)))+"%";
             label(dl,x,y+8*k,12*k,IM_COL32_WHITE,tag.c_str());
         }
@@ -294,28 +316,47 @@ struct Overlay {
     }
     void draw(const Context* ctx,const fs::path& dir,uint32_t selected) {
         visible=overlaps=0;
-        if(!opt.enabled || !ctx->Game.IsInGame() || ctx->Game.IsTownOrHideout()) { cache.clear(); return; }
+        if(!opt.enabled || !ctx->Game.IsInGame() || ctx->Game.IsTownOrHideout()) { clear(); return; }
         if(opt.icons) atlas.load(ctx->D3DDevice,dir);
         auto snap=ctx->Game.GetSnapshot(EntityType::Monster);
-        if(snap.IsTown || snap.IsHideout){cache.clear();return;}
-        if(snap.AreaChangeCounter!=area){cache.clear();area=snap.AreaChangeCounter;}
+        if(snap.IsTown || snap.IsHideout){clear();return;}
+        if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
         auto now=Clock::now();
         ++frame;
         auto viewport=ImGui::GetMainViewport();
         float k=opt.scale*.01f*std::clamp(viewport->Size.y/1080.f,.85f,1.6f);
-        struct Item { const Entity* e; float x,y; int group; };
+        struct Item { const Entity* e; float x,y; };
         std::vector<Item> list;
+        std::map<decltype(groupKey(snap.Player)),size_t> groups;
         std::unordered_set<uint32_t> ids;
         for(auto& e:snap.Entities) {
-            if(!eligible(e) || !ids.insert(e.Id).second)continue;
+            if(!eligible(e) || !positioned(e) || !ids.insert(e.Id).second)continue;
             if(opt.damaged && e.CurrentHP>=e.MaxHP && e.Id!=selected) continue;
             float x=0,y=0;
             float height=std::isfinite(e.ModelBoundsZ)?std::min(400.f,std::abs(e.ModelBoundsZ)):0.f;
             if(!ctx->Render.WorldToScreen(e.WorldX,e.WorldY,e.WorldZ+height,x,y) ||
                 !std::isfinite(x) || !std::isfinite(y) ||
                 x<0 || y<0 || x>viewport->Size.x || y>viewport->Size.y) continue;
-            list.push_back({&e,x,y-opt.offset*k,1});
+            auto& hint=hints[e.Id];
+            hint.seen=frame;
+            if(now>=hint.deadline) {
+                hint.flags=e.Components.Targetable?ctx->Components.ReadTargetable(e.Components.Targetable):Targetable{};
+                hint.deadline=now+100ms;
+            }
+            if(hint.flags.Valid && hint.flags.HiddenFromPlayer) continue;
+            Item item{&e,x,y-opt.offset*k};
+            if(opt.merge) {
+                auto [it,first]=groups.try_emplace(groupKey(e),list.size());
+                if(!first) {
+                    ++overlaps;
+                    auto& current=list[it->second];
+                    if(priority(e,hint.flags)>priority(*current.e,hints.at(current.e->Id).flags))current=item;
+                    continue;
+                }
+            }
+            list.push_back(item);
         }
+        std::erase_if(hints,[&](auto& pair){return pair.second.seen!=frame;});
         // Use the oldest status first so dense groups cannot starve the same targets.
         for(auto& item:list) cache[item.e->Id].seen=frame;
         std::sort(list.begin(),list.end(),[&](const Item& a,const Item& b){
@@ -323,7 +364,7 @@ struct Overlay {
             return aa!=bb?aa<bb:a.e->Id<b.e->Id;
         });
         int budget=10;
-        std::vector<Item> drawn;
+        auto dl=ImGui::GetBackgroundDrawList();
         for(auto& item:list) {
             auto& e=*item.e;
             auto& s=cache.at(e.Id);
@@ -335,37 +376,15 @@ struct Overlay {
                     if(wc->Buffs)comp.Buffs=wc->Buffs;
                     if(wc->Stats)comp.Stats=wc->Stats;
                 }
-                auto target=comp.Targetable?ctx->Components.ReadTargetable(comp.Targetable):Targetable{};
-                s.hidden=target.Valid && target.HiddenFromPlayer;
                 s.icons.clear(); s.tracker=false; s.decay=-1;
-                if(!s.hidden && (opt.icons || opt.decay || opt.bar)) {
+                if(opt.icons || opt.decay || opt.bar) {
                     if(comp.Buffs)aggregate(s,ctx->Components.EnumerateBuffs(comp.Buffs),atlas);
                     if((opt.decay || opt.bar) && comp.Stats && (s.tracker || e.Id==selected || !comp.Buffs))
                         for(auto& st:ctx->Components.EnumerateStats(comp.Stats))
                             if(st.Key==decayKey && st.Source==StatSource::Items) s.decay=st.Value;
                 }
             }
-            if(s.hidden || s.sampled==Clock::time_point{}) continue;
-            if(opt.merge) {
-                auto it=std::find_if(drawn.begin(),drawn.end(),[&](auto& p){
-                    return std::abs(p.x-item.x)<2 && std::abs(p.y-item.y)<2 && p.e->CurrentHP==e.CurrentHP &&
-                        p.e->MaxHP==e.MaxHP && p.e->CurrentES==e.CurrentES && p.e->MaxES==e.MaxES &&
-                        p.e->Rarity==e.Rarity && p.e->Path==e.Path;
-                });
-                if(it!=drawn.end()) {
-                    auto score=[&](uint32_t id){
-                        auto& st=cache.at(id);
-                        return std::tuple{id==selected,st.decay>=0,st.icons.size(),UINT32_MAX-id};
-                    };
-                    if(score(e.Id)>score(it->e->Id)) it->e=&e;
-                    ++it->group; ++overlaps; continue;
-                }
-            }
-            drawn.push_back(item);
-        }
-        auto dl=ImGui::GetBackgroundDrawList();
-        for(auto& p:drawn) {
-            paint(dl,*p.e,cache.at(p.e->Id),viewport->Pos.x+p.x,viewport->Pos.y+p.y,k,p.e->Id==selected,p.group);
+            paint(dl,e,s,viewport->Pos.x+item.x,viewport->Pos.y+item.y,k,e.Id==selected);
             ++visible;
         }
         std::erase_if(cache,[&](auto& pair){return pair.second.seen!=frame;});
@@ -417,7 +436,7 @@ struct Overlay {
             changed|=ImGui::Checkbox("Debuff icons",&opt.icons); ImGui::SameLine();
             changed|=ImGui::Checkbox("Timers",&opt.timers); ImGui::SameLine();
             changed|=ImGui::Checkbox("Decay value",&opt.decay);
-            changed|=ImGui::Checkbox("Group matching overlapping bars",&opt.merge);
+            changed|=ImGui::Checkbox("Prefer one entity at identical world positions",&opt.merge);
             changed|=ImGui::Checkbox("Show entity IDs",&opt.ids); ImGui::SameLine();
             changed|=ImGui::Checkbox("Damaged only",&opt.damaged);
             changed|=ImGui::SliderInt("Scale",&opt.scale,65,200,"%d%%",ImGuiSliderFlags_AlwaysClamp);

@@ -43,7 +43,9 @@ int main(int argc,char** argv) {
         if(out) strcpy_s(out,n,s);
         return strlen(s)+1;
     };
+    static int reads=0,phase=0;
     host.components.enumerate_buffs=[](uintptr_t,PsdkBuffVisitorFn cb,void* u){
+        ++reads;
         BuffAbi b{}; b.name_addr=2; b.charges=1; b.effectiveness=short(value); cb(&b,u); cb(&b,u);
     };
     host.components.enumerate_stats=[](uintptr_t,PsdkStatVisitorFn cb,void* u){
@@ -89,11 +91,19 @@ int main(int argc,char** argv) {
     ++areaId; p.tick(p.next); CHECK(!p.running && p.state=="Area changed");
     p.data.clear(); p.scan(); p.begin(0); p.tick(p.start+std::chrono::seconds(46)); CHECK(!p.running);
     std::cout<<"PASS - synthetic SDK, raw effects, target loss, stat changes, skill sets, TSV, area change, timeout\n";
+    host.components.read_targetable=[](uintptr_t addr,TargetableAbi* a){
+        a->valid=1;a->is_targetable=addr>=471;a->is_targeted_by_player=addr==472 && !phase;
+        return 1;
+    };
     host.entities.enumerate=[](PsdkEntityVisitorFn cb,void* u){
         ComponentAddressesAbi c{}; c.stats=2; c.buffs=3;
         for(int i=468;i<=475;++i){
             EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.id=i;e.is_valid=1;
             e.hp_current=e.hp_max=17058; e.world_x=500;e.world_y=500;
+            c.targetable=i;c.life=100;
+            if(i>=473)e.grid_x=80;
+            if(phase && i==468)continue;
+            if(phase && i==470)e.hp_current=100;
             if(i==473)e.is_sleeping=1;
             if(i==474)e.entity_state=PSDK_ENTITY_STATE_MONSTER_FRIENDLY;
             if(i==475)e.world_x=-20;
@@ -115,9 +125,23 @@ int main(int argc,char** argv) {
     Probe b;
     PluginSDK_AttachHost(&b,&host,argc>1?argv[1]:".");
     b.overlay.opt.enabled=true;
+    reads=0;
     ImGui::NewFrame();
     b.DrawUI();
     CHECK(b.overlay.visible==1 && b.overlay.overlaps==4);
+    CHECK(reads==1 && b.overlay.cache.size()==1 && b.overlay.cache.contains(472));
+    Probe g;
+    PluginSDK_AttachHost(&g,&host,".");
+    g.area=areaId;g.groupMode=true;g.begin(468);g.tick(g.start);
+    CHECK(g.roster.size()==5 && g.count==1 && g.candidate==472 && !watched);
+    CHECK(g.data.find("0\t468\t472\t1\t1\t1\t")!=std::string::npos);
+    phase=1;g.tick(g.next);
+    CHECK(g.candidate==471 && g.data.find("100\t468\t468\t0\n")!=std::string::npos);
+    b.DrawUI();
+    CHECK(b.overlay.visible==2 && b.overlay.overlaps==2 && b.overlay.cache.contains(470));
+    ++areaId;g.tick(g.next);CHECK(!g.running && !watched);
+    phase=0;
+    std::cout<<"PASS - preferred ID, one buff read, split, anchor loss and area reset\n";
     b.overlay.opt.merge=false;
     b.DrawUI();
     CHECK(b.overlay.visible==5);
