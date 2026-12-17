@@ -5,6 +5,17 @@ static int value=10, areaId=4, watched=0, exists=1;
 #pragma comment(lib,"d3d11.lib")
 int main(int argc,char** argv) {
     HostAbi host{};
+    bars::Motion m;
+    auto sample=[&](int ms,float x){
+        float y=100;
+        m.update(x,y,Clock::time_point{}+std::chrono::milliseconds(ms));
+        return x;
+    };
+    CHECK(sample(0,100)==100 && sample(66,133)==133);
+    CHECK(std::abs(sample(98,133)-149)<.1f && sample(132,166)==166);
+    CHECK(sample(250,166)==166 && sample(270,500)==500 && sample(290,500)==500);
+    CHECK(sample(320,400)==400 && std::abs(sample(345,400)-360)<.01f);
+    std::cout<<"PASS - repeated frames, stop, jump, reverse and prediction bound\n";
     bars::Meter meter;
     Buff sr; sr.Name="soulrend"; sr.SourceEntityId=662; sr.TotalTime=1.5f;
     Buff gain; gain.Name="decay_gain";
@@ -95,12 +106,17 @@ int main(int argc,char** argv) {
         a->valid=1;a->is_targetable=addr>=471;a->is_targeted_by_player=addr==472 && !phase;
         return 1;
     };
+    static int refreshes=0;
+    host.components.read_render=[](uintptr_t,RenderAbi* r){
+        ++refreshes;r->valid=1;r->world_x=phase?2000.f:512.f;r->world_y=500;return 1;
+    };
     host.entities.enumerate=[](PsdkEntityVisitorFn cb,void* u){
         ComponentAddressesAbi c{}; c.stats=2; c.buffs=3;
         for(int i=468;i<=475;++i){
             EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.id=i;e.is_valid=1;
             e.hp_current=e.hp_max=17058; e.world_x=500;e.world_y=500;
-            c.targetable=i;c.life=100;
+            c.targetable=i;c.life=100;c.render=200;
+            if(i==469)e.world_x+=12;
             if(i>=473)e.grid_x=80;
             if(phase && i==468)continue;
             if(phase && i==470)e.hp_current=100;
@@ -130,6 +146,7 @@ int main(int argc,char** argv) {
     b.DrawUI();
     CHECK(b.overlay.visible==1 && b.overlay.overlaps==4);
     CHECK(reads==1 && b.overlay.cache.size()==1 && b.overlay.cache.contains(472));
+    CHECK(refreshes==1 && b.overlay.cache.at(472).motion.x==512);
     Probe g;
     PluginSDK_AttachHost(&g,&host,".");
     g.area=areaId;g.groupMode=true;g.begin(468);g.tick(g.start);
@@ -139,6 +156,7 @@ int main(int argc,char** argv) {
     CHECK(g.candidate==471 && g.data.find("100\t468\t468\t0\n")!=std::string::npos);
     b.DrawUI();
     CHECK(b.overlay.visible==2 && b.overlay.overlaps==2 && b.overlay.cache.contains(470));
+    CHECK(b.overlay.cache.at(470).motion.x==500);
     ++areaId;g.tick(g.next);CHECK(!g.running && !watched);
     phase=0;
     std::cout<<"PASS - preferred ID, one buff read, split, anchor loss and area reset\n";

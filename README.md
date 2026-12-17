@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.5.0
+# Advanced Health Bars 0.5.1
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -12,9 +12,13 @@ The purple strip estimates the bonus from stored Decay as a proportion of remain
 
 The estimate multiplies stored Decay by the selected bonus damage per point, a manual target multiplier and the remaining fraction after a safety margin. Gold additionally caps usable Decay at consumption per second times debuff duration. The two provisional profiles assume a particular level 21 setup. Choose normal or 10 Demonflame manually. Current gear, resistance, curses, Wither, immunity, temporary buffs, ongoing generation and recovery are not automatically modeled. Shield is separate. Switch off coverage to show stored duration instead.
 
+## Movement
+
+Refresh render positions each frame requests a current position from the SDK once per visible bar. Invalid or implausible readings fall back to the snapshot. Predict motion between updates bridges repeated screen positions for up to 55 ms of forward motion, capped at 40 pixels. The correction fades if movement stops. Both settings default to on. Disable prediction first if the bars overshoot on turns. Disable render refresh if dense encounters reduce performance.
+
 ## Overlapping enemies
 
-With grouping enabled, matching world and grid coordinates, path, rarity, life and shield produce one bar. The overlay prefers the player’s target, then targetable and highlightable entities, then available buff and stat components. The lowest ID breaks ties. Only the chosen ID receives normal buff and stat sampling for that group. The choice is provisional. Independent enemies can overlap, and differing values separate them again.
+With grouping enabled, entries sharing Life and Render components, path, rarity, life and shield produce one bar even when coordinates drift. Missing component pairs fall back to matching world and grid coordinates. The overlay prefers the player’s target, then targetable and highlightable entities, then available buff and stat components. The lowest ID breaks ties. Only the chosen ID receives normal buff and stat sampling for that group. The choice is provisional. Independent enemies can overlap, and differing values separate them again.
 
 To investigate, enable **Record overlapping group** and select one matching row before attacking. Target the enemy, apply Decay, and let the group move or die. Stop and choose **Save Group TSV** before reloading. The recorder follows the initial nearby matches at up to 10 samples per second, even after they separate. Only this diagnostic mode samples all members together. An asterisk marks the preferred candidate. Missing rows have present=0. Equal nonzero component group numbers indicate shared components within one sample only. No addresses are saved.
 

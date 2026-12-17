@@ -76,7 +76,32 @@ struct Effect {
     float seconds=0;
     int rank=0;
 };
+// Predict only between repeated screen samples, including camera motion.
+// Never feed a predicted position back into the next velocity measurement.
+struct Motion {
+    Clock::time_point changed{};
+    float x=0,y=0,vx=0,vy=0,interval=0;
+    bool ready=false;
+    void update(float& sx,float& sy,Clock::time_point now) {
+        float dt=std::chrono::duration<float>(now-changed).count();
+        float dx=sx-x,dy=sy-y;
+        if(!ready || dt>=.14f || dt<0 || std::hypot(dx,dy)>120.f) {
+            ready=true;changed=now;x=sx;y=sy;interval=0;return;
+        }
+        if(dx!=0 || dy!=0) {
+            interval=0;
+            if(dt>=.004f && std::hypot(dx,dy)<=dt*2800.f) {
+                vx=dx/dt;vy=dy/dt;interval=std::min(dt,.055f);
+            }
+            x=sx;y=sy;changed=now;return;
+        }
+        if(interval<=0 || dt>=interval*2)return;
+        float lead=std::min({dt,2*interval-dt,40.f/std::max(1.f,std::hypot(vx,vy))});
+        sx+=vx*lead;sy+=vy*lead;
+    }
+};
 struct Status {
+    Motion motion;
     int decay=-1;
     bool tracker=false;
     std::vector<Effect> icons;
@@ -115,7 +140,11 @@ inline bool eligible(const Entity& e) {
 }
 // Compare snapshot values only. Never retain a host entity or component pointer.
 inline auto groupKey(const Entity& e) {
-    return std::tuple{e.WorldX,e.WorldY,e.WorldZ,e.GridPositionX,e.GridPositionY,
+    auto life=e.Components.Life,render=e.Components.Render;
+    bool shared=life && render;
+    return std::tuple{shared?life:uintptr_t{},shared?render:uintptr_t{},
+        shared?0.f:e.WorldX,shared?0.f:e.WorldY,shared?0.f:e.WorldZ,
+        shared?0.f:e.GridPositionX,shared?0.f:e.GridPositionY,
         e.CurrentHP,e.MaxHP,e.CurrentES,e.MaxES,e.Rarity,std::wstring_view(e.Path)};
 }
 inline auto priority(const Entity& e,const Targetable& a) {
@@ -186,6 +215,7 @@ struct Options {
         return std::clamp(amount/(rate*duration),0.f,1.f);
     }
     bool enabled=false, icons=true, timers=true, decay=true, ids=false,damaged=false,merge=true;
+    bool live=true,predict=true;
     int scale=100,offset=8,limit=5;
 };
 struct Overlay {
@@ -204,7 +234,8 @@ struct Overlay {
             out<<opt.enabled<<' '<<opt.icons<<' '<<opt.timers<<' '<<opt.decay<<' '<<opt.ids<<' '
                <<opt.damaged<<' '<<opt.merge<<' '<<opt.scale<<' '<<opt.offset<<' '<<opt.limit
                <<' '<<opt.bar<<' '<<opt.rate<<' '<<opt.duration<<' '<<opt.calibrated
-               <<' '<<opt.coverage<<' '<<opt.damagePerPoint<<' '<<opt.targetFactor<<' '<<opt.margin;
+               <<' '<<opt.coverage<<' '<<opt.damagePerPoint<<' '<<opt.targetFactor<<' '<<opt.margin
+               <<' '<<opt.live<<' '<<opt.predict;
         } else {
             Options v;
             std::ifstream in(file);
@@ -216,7 +247,10 @@ struct Overlay {
                     opt=v;
                     if(in>>v.coverage>>v.damagePerPoint>>v.targetFactor>>v.margin &&
                        v.damagePerPoint>=.001f && v.damagePerPoint<=100000 && v.targetFactor>=0 &&
-                       v.targetFactor<=10 && v.margin>=0 && v.margin<=90)opt=v;
+                       v.targetFactor<=10 && v.margin>=0 && v.margin<=90) {
+                        opt=v;
+                        if(in>>v.live>>v.predict)opt=v;
+                    }
                 }
             }
         }
@@ -358,7 +392,23 @@ struct Overlay {
         }
         std::erase_if(hints,[&](auto& pair){return pair.second.seen!=frame;});
         // Use the oldest status first so dense groups cannot starve the same targets.
-        for(auto& item:list) cache[item.e->Id].seen=frame;
+        for(auto& item:list) {
+            auto& e=*item.e;
+            auto& state=cache[e.Id];
+            state.seen=frame;
+            if(opt.live && e.Components.Render) {
+                auto r=ctx->Components.ReadRender(e.Components.Render);
+                float x,y;
+                float height=std::isfinite(e.ModelBoundsZ)?std::min(400.f,std::abs(e.ModelBoundsZ)):0.f;
+                if(r.Valid && std::isfinite(r.WorldX) && std::isfinite(r.WorldY) && std::isfinite(r.WorldZ) &&
+                   ctx->Render.WorldToScreen(r.WorldX,r.WorldY,r.WorldZ+height,x,y) &&
+                   std::isfinite(x) && std::isfinite(y) && std::hypot(x-item.x,y-opt.offset*k-item.y)<300*k) {
+                    item.x=x; item.y=y-opt.offset*k;
+                }
+            }
+            if(opt.predict)state.motion.update(item.x,item.y,now);
+            else state.motion={};
+        }
         std::sort(list.begin(),list.end(),[&](const Item& a,const Item& b){
             auto aa=cache.at(a.e->Id).sampled,bb=cache.at(b.e->Id).sampled;
             return aa!=bb?aa<bb:a.e->Id<b.e->Id;
@@ -436,7 +486,9 @@ struct Overlay {
             changed|=ImGui::Checkbox("Debuff icons",&opt.icons); ImGui::SameLine();
             changed|=ImGui::Checkbox("Timers",&opt.timers); ImGui::SameLine();
             changed|=ImGui::Checkbox("Decay value",&opt.decay);
-            changed|=ImGui::Checkbox("Prefer one entity at identical world positions",&opt.merge);
+            changed|=ImGui::Checkbox("Merge duplicate health bars",&opt.merge);
+            changed|=ImGui::Checkbox("Refresh render positions each frame",&opt.live);
+            changed|=ImGui::Checkbox("Predict motion between updates",&opt.predict);
             changed|=ImGui::Checkbox("Show entity IDs",&opt.ids); ImGui::SameLine();
             changed|=ImGui::Checkbox("Damaged only",&opt.damaged);
             changed|=ImGui::SliderInt("Scale",&opt.scale,65,200,"%d%%",ImGuiSliderFlags_AlwaysClamp);
