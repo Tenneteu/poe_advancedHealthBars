@@ -1,5 +1,11 @@
 name: Release plugin
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag to release
+        required: true
+        type: string
   push:
     tags: ['v*.*.*']
 
@@ -10,15 +16,21 @@ jobs:
   release:
     runs-on: windows-2022
     timeout-minutes: 15
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
+      - name: Validate release tag
+        shell: pwsh
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected vX.Y.Z' }
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
       - name: Validate version, build and test
         shell: pwsh
         run: |
-          $tag = $env:GITHUB_REF_NAME
-          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected vX.Y.Z' }
+          $tag = $env:RELEASE_TAG
           $version = $tag.Substring(1)
           $source = Get-Content -Raw poe_advancedHealthBars.cpp
           if (!$source.Contains('POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","' + $version + '"')) {
@@ -37,5 +49,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           gh release create $tag poe_advancedHealthBars.zip --verify-tag --title "Advanced Health Bars $tag" --generate-notes
