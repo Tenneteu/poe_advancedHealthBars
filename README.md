@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.6.0
+# Advanced Health Bars 0.6.1
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -8,7 +8,7 @@ Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and
 
 ## Animated groups
 
-Click an animated preview to open Appearance for that group. Previews fit the available space and limit extreme offsets. Disabled groups stay selectable. Configure visibility, damage filtering, life, shield, frame, size, segments, offset, labels and colours per group. You can also show your own mana. The four enemy groups start enabled.
+Click an animated preview to open Appearance for that group. Previews use the game overlay scale and wrap to additional rows as needed. They show bar styles even in Debuffs only mode. Use Debuffs & Soulrend to preview icon offsets. Disabled groups stay selectable. Configure visibility, damage filtering, life, shield, frame, size, segments, offset, labels and colours per group. You can also show your own mana. The four enemy groups start enabled.
 
 Minions includes friendly monsters regardless of owner. Party uses a local list of exact character names and does not verify party membership. You uses the local player. These three groups default to off.
 

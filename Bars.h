@@ -375,14 +375,14 @@ struct Overlay {
         if(profiles.shadow)dl->AddText(font,size,{x+1,y+1},0xff000000,text);
         dl->AddText(font,size,{x,y},color,text);
     }
-    void paint(ImDrawList* dl,const Entity& e,const Status& s,float x,float y,float k,bool selected) {
+    void paint(ImDrawList* dl,const Entity& e,const Status& s,float x,float y,float k,bool selected,bool stylePreview=false) {
         int r=s.anim.group>=0?s.anim.group:std::clamp(e.Rarity,0,3);
         auto& g=profiles.groups[r];
         constexpr ImU32 ink=IM_COL32(8,7,13,249),lavender=IM_COL32(224,175,255,255);
         float w=std::max(4.f,std::round(g.width*k)),h=std::max(2.f,std::round(g.height*k));
         float l=std::round(x-w/2),right=l+w,top=std::round(y)-h;
         char text[96];
-        if(opt.debuffsOnly) {
+        if(opt.debuffsOnly && !stylePreview) {
             if(s.icons.empty()) return;
             top=std::round(y);
         } else {
@@ -446,6 +446,7 @@ struct Overlay {
                 label(dl,x,y+(profiles.font*.5f+3)*k,profiles.font*k,g.fg,tag.c_str());
             }
         }
+        if(stylePreview)return;
         float icon=std::round(22*k),gap=std::max(2.f,std::round(2*k));
         int n=opt.showIcons() ? std::min(int(s.icons.size()),opt.limit) : 0;
         bool badge=!opt.debuffsOnly && opt.decay && (s.decay>=0 || s.tracker);
@@ -499,7 +500,15 @@ struct Overlay {
         if(!profiles.autoHeight)return float(profiles.height);
         return std::isfinite(e.ModelBoundsZ)?std::min(400.f,std::abs(e.ModelBoundsZ)):0.f;
     }
+    // The settings window can be a different size from the game overlay.
+    float overlayHeight=0;
+    float barScale() const {
+        float height=overlayHeight>0?overlayHeight:ImGui::GetMainViewport()->Size.y;
+        return opt.scale*.01f*(profiles.scaleResolution?std::clamp(height/1080.f,.85f,1.6f):1.f);
+    }
     void draw(const Context* ctx,const fs::path& dir,uint32_t selected) {
+        auto viewport=ImGui::GetMainViewport();
+        if(viewport->Size.y>0)overlayHeight=viewport->Size.y;
         visible=overlaps=0;
         if(!opt.enabled || !ctx->Game.IsInGame()) { clear(); return; }
         if(opt.showIcons()) atlas.load(ctx->D3DDevice,dir);
@@ -511,8 +520,7 @@ struct Overlay {
         if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
         auto now=Clock::now();
         ++frame;
-        auto viewport=ImGui::GetMainViewport();
-        float k=opt.scale*.01f*(profiles.scaleResolution?std::clamp(viewport->Size.y/1080.f,.85f,1.6f):1.f);
+        float k=barScale();
         struct Item { const Entity* e; float x,y; int group; };
         std::vector<Item> list;
         std::map<decltype(groupKey(snap.Player)),size_t> groups;
@@ -618,27 +626,51 @@ struct Overlay {
         if(!ImGui::ColorEdit3(title,&v.x,ImGuiColorEditFlags_NoInputs))return false;
         value=ImGui::ColorConvertFloat4ToU32(v);return true;
     }
-    bool preview(const Context* ctx,const fs::path& dir) {
+    bool preview() {
         bool clicked=false;
-        if(opt.showIcons())atlas.load(ctx->D3DDevice,dir);
         auto dl=ImGui::GetWindowDrawList();
-        float avail=ImGui::GetContentRegionAvail().x;
-        int columns=avail>=700?7:avail>=400?4:avail>=220?2:1;
-        float width=std::max(70.f,(avail-(columns-1)*4)/columns);
+        const float k=barScale(),avail=std::max(1.f,ImGui::GetContentRegionAvail().x);
         float time=float(ImGui::GetTime());
         ImGui::TextColored({.40f,.87f,.62f,1},"Preview");
-        ImGui::SameLine();ImGui::TextDisabled("Select a group to edit it");
+        ImGui::SameLine();ImGui::TextDisabled("Click a bar to edit its group");
+        if(opt.debuffsOnly){ImGui::SameLine();ImGui::TextDisabled(" /  Debuffs only is on in game");}
+
+        // Fit the layout around the bars, keeping their actual pixel scale.
+        float widths[7],above=36,below=24;
         for(int i=0;i<7;++i) {
-            if(i%columns)ImGui::SameLine(0,4);
+            const auto& g=profiles.groups[i];
+            widths[i]=std::max(g.width*k+22,ImGui::CalcTextSize(names[i]).x+36);
+            if(g.text || opt.ids) {
+                std::string tag=opt.ids?"#106  ":"";
+                if(g.text)tag+=g.text==3?"1000 / 1000":g.text==4?"100%  1000":g.text==2?"1000":"100%";
+                widths[i]=std::max(widths[i],ImGui::CalcTextSize(tag.c_str()).x*profiles.font*k/ImGui::GetFontSize()+12);
+            }
+            above=std::max(above,8+k*(g.offset+(g.life?g.height:0)+(g.shield?6:0)));
+            below=std::max(below,6+k*((i==6 && profiles.mana?6:0)+(g.text || opt.ids?profiles.font+3:0)-g.offset));
+        }
+        float height=above+below+ImGui::GetFontSize()+10;
+        int last=0;
+        float extra=0;
+        for(int i=0;i<7;++i) {
+            if(i==last) {
+                float used=widths[last++];
+                while(last<7 && used+widths[last]<=avail)used+=widths[last++];
+                extra=std::max(0.f,std::floor((avail-used)/(last-i)));
+                auto pos=ImGui::GetCursorScreenPos();
+                constexpr auto light=IM_COL32(53,47,40,255),dark=IM_COL32(19,17,17,255);
+                dl->AddRectFilledMultiColor(pos,{pos.x+avail,pos.y+height},light,light,dark,dark);
+            } else ImGui::SameLine(0,0);
+            float width=std::min(avail,widths[i]+extra);
             ImGui::PushID(i);
             auto& g=profiles.groups[i];
             auto p=ImGui::GetCursorScreenPos();
             float cx=p.x+width*.5f;
-            if(ImGui::InvisibleButton("group",{width,100})){tab=i;clicked=true;}
+            if(ImGui::InvisibleButton("group",{width,height})){tab=i;clicked=true;}
             bool hover=ImGui::IsItemHovered();
             if(hover)ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-            ImVec2 end{p.x+width,p.y+100};
-            dl->AddRectFilled(p,end,tab==i?IM_COL32(44,63,84,255):hover?IM_COL32(41,49,60,255):IM_COL32(23,29,36,255),5);
+            ImVec2 end{p.x+width,p.y+height};
+            if(tab==i || hover)dl->AddRectFilled({p.x+2,p.y+3},{end.x-2,end.y-3},
+                tab==i?IM_COL32(44,63,84,218):IM_COL32(70,80,90,120),5);
             dl->PushClipRect(p,end,true);
             Entity e{};e.Id=100+i;e.Rarity=std::min(i,3);e.MaxHP=1000;
             float phase=std::fmod(time*.18f+i*.133f,1.f);
@@ -647,15 +679,12 @@ struct Overlay {
             e.MaxES=100;e.CurrentES=int(85*(1-phase));
             Status sample;sample.anim.group=i;sample.anim.mana=.6f;
             sample.anim.tail=std::min(1.f,fraction+.09f*(1-std::fmod(phase*11,1.f)));
-            if(opt.debuffsOnly)sample.icons={{"withered",1+int(phase*9),5,1},{"curse_chaos_weakness",1,5*(1-phase),2}};
-            float k=std::min({opt.scale*.01f,(width-12)/g.width,40.f/(g.height+9),1.45f});
-            float cy=p.y+40-std::clamp((g.offset-8)*k,-9.f,9.f);
-            if(opt.debuffsOnly)cy-=std::clamp(opt.debuffOffset*k,-14.f,12.f);
-            paint(dl,e,sample,cx,cy,k,false);
-            auto tint=g.enabled?g.border:IM_COL32(110,117,129,255);
-            if(!g.enabled)dl->AddRectFilled(p,{end.x,p.y+70},IM_COL32(19,24,32,118));
-            label(dl,cx,p.y+82,13,tab==i?IM_COL32_WHITE:IM_COL32(180,193,205,255),names[i]);
-            dl->AddRectFilled({p.x+6,p.y+96},{end.x-6,p.y+99},tab==i?IM_COL32(91,172,255,255):tint,2);
+            paint(dl,e,sample,cx,p.y+above-g.offset*k,k,false,true);
+            auto size=ImGui::CalcTextSize(names[i]);
+            ImVec2 labelPos{cx-size.x*.5f+6,end.y-size.y-7};
+            if(!g.enabled)dl->AddRectFilled({p.x+2,p.y+3},{end.x-2,labelPos.y-2},IM_COL32(19,24,32,90),5);
+            dl->AddCircleFilled({labelPos.x-9,labelPos.y+size.y*.5f},3,g.enabled?g.border:IM_COL32(127,136,149,255));
+            dl->AddText(labelPos,tab==i?IM_COL32_WHITE:IM_COL32(196,193,186,255),names[i]);
             dl->PopClipRect();
             if(hover)ImGui::SetTooltip("%s  /  %s  /  %d x %d",names[i],g.enabled?"On":"Off",g.width,g.height);
             ImGui::PopID();
@@ -678,7 +707,7 @@ struct Overlay {
             if(ImGui::Button("Add name") && member[0]){profiles.party.insert(member);member[0]=0;changed=true;}
             changed|=removeRows(profiles.party);
         }
-        if(opt.debuffsOnly)ImGui::TextDisabled("Bar styles become visible when Debuffs only is off.");
+        if(opt.debuffsOnly)ImGui::TextDisabled("To show bars in game, turn off Debuffs only under Debuffs & Soulrend.");
         if(ImGui::BeginTable("appearance",2,ImGuiTableFlags_SizingStretchSame)) {
             ImGui::TableNextColumn();ImGui::SeparatorText("Bars");
             changed|=ImGui::Checkbox("Only when damaged",&g.damaged);
@@ -788,7 +817,7 @@ struct Overlay {
             ImGui::SameLine();if(ImGui::Button("Cancel"))ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
-        bool clicked=preview(ctx,dir);
+        bool clicked=preview();
         if(ImGui::BeginTabBar("Health bar settings")) {
             if(ImGui::BeginTabItem("Appearance",nullptr,clicked?ImGuiTabItemFlags_SetSelected:0)) {changed|=appearance();ImGui::EndTabItem();}
             if(ImGui::BeginTabItem("Behaviour")) {changed|=behaviour();ImGui::EndTabItem();}
@@ -805,7 +834,7 @@ struct Overlay {
             Status sample; sample.decay=opt.coverage?47:int(.68f*opt.rate*opt.duration);
             sample.icons={{"withered",6,5,1},{"curse_chaos_weakness",1,3.8f,2},{"contagion",1,2.1f,3},{"hinder",1,1.3f,4}};
             auto p=ImGui::GetCursorScreenPos();
-            float k=opt.scale*.01f;
+            float k=barScale();
             float cx=p.x+ImGui::GetContentRegionAvail().x/2;
             float anchor=p.y+(46+std::max(0,opt.debuffOffset))*k;
             auto drawList=ImGui::GetWindowDrawList();

@@ -221,6 +221,45 @@ int main(int argc,char** argv) {
         CHECK(b.overlay.tab==i);
     }
     std::cout<<"PASS - ImGui clicks select all seven animated previews\n";
+    {
+        bars::Overlay test;
+        test.opt.debuffsOnly=true;test.opt.debuffOffset=180;
+        test.overlayHeight=1440;
+        auto& rare=test.profiles.groups[2];
+        rare.hp=IM_COL32(123,44,171,255);
+        for(int pass=0;pass<3;++pass) {
+            rare.height=pass?20:7;rare.width=pass?200:100;
+            test.profiles.scaleResolution=pass!=2;
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1180,800});
+            ImGui::Begin("Preview geometry",nullptr,ImGuiWindowFlags_NoTitleBar);
+            auto dl=ImGui::GetWindowDrawList();
+            int start=dl->VtxBuffer.Size;
+            test.preview();
+            bool found=false;
+            for(int j=start;j+3<dl->VtxBuffer.Size;++j) {
+                auto v=dl->VtxBuffer.Data+j;
+                if(v[0].col!=rare.hp || v[1].col!=rare.hp)continue;
+                CHECK(v[2].pos.y-v[0].pos.y==(pass==0?9:pass==1?27:20));
+                int bg=j-1;
+                while(bg>=start && dl->VtxBuffer[bg].col!=IM_COL32(44,23,31,255))--bg;
+                CHECK(bg>=start+3);
+                bg-=3;
+                CHECK(dl->VtxBuffer[bg].pos.x==v[0].pos.x && dl->VtxBuffer[bg].pos.y==v[0].pos.y);
+                CHECK(dl->VtxBuffer[bg+1].pos.x-dl->VtxBuffer[bg].pos.x==(pass==0?133:pass==1?267:200));
+                for(auto& cmd:dl->CmdBuffer) {
+                    if(!cmd.ElemCount || dl->IdxBuffer[cmd.IdxOffset]>j ||
+                        dl->IdxBuffer[cmd.IdxOffset+cmd.ElemCount-1]<j)continue;
+                    CHECK(dl->VtxBuffer[bg].pos.x>=cmd.ClipRect.x && v[0].pos.y>=cmd.ClipRect.y);
+                    CHECK(dl->VtxBuffer[bg+1].pos.x<=cmd.ClipRect.z && v[2].pos.y<=cmd.ClipRect.w);
+                    found=true;
+                }
+            }
+            CHECK(found && test.opt.debuffsOnly && test.opt.debuffOffset==180);
+            ImGui::End();ImGui::Render();
+        }
+        std::cout<<"PASS - visible rare preview at 133x9, 267x27 and 200x20 with debuffs only and offset 180\n";
+    }
     if(argc>1) {
         auto& atlas=b.overlay.atlas;
         // POEFixer may reorder cells when it updates the local icon catalog.
