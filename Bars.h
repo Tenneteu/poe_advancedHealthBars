@@ -106,12 +106,14 @@ inline constexpr const char* names[]={"Normal","Magic","Rare","Unique","Minions"
 inline constexpr int defaults[]={30,20,10,5};
 struct Style {
     bool enabled=true, damaged=false, life=true, shield=true, frame=true;
-    int width=100,height=7,segments=1,offset=8,text=0;
+    static constexpr int anchor=150,legacyDefault=8;
+    int width=100,height=7,segments=1,offset=0,text=0;
+    float screenOffset(float scale) const { return (anchor+offset)*scale; }
     ImU32 hp=IM_COL32(225,57,45,255),es=IM_COL32(132,208,255,255),
           border=IM_COL32_WHITE,fg=IM_COL32(244,242,235,255);
     bool valid() const {
         return width>=30 && width<=300 && height>=2 && height<=32 && segments>=1 &&
-            segments<=20 && offset>=-120 && offset<=180 && text>=0 && text<=4;
+            segments<=20 && offset>=-anchor && offset<=180 && text>=0 && text<=4;
     }
 };
 inline Style preset(int i) {
@@ -152,7 +154,7 @@ struct Profiles {
         return std::clamp(e.Rarity,0,3);
     }
     void save(std::ostream& out) const {
-        out<<"\nAHB6 "<<town<<' '<<hideout<<' '<<scaleResolution<<' '<<shadow<<' '<<smooth<<' '<<trail
+        out<<"\nAHB7 "<<town<<' '<<hideout<<' '<<scaleResolution<<' '<<shadow<<' '<<smooth<<' '<<trail
            <<' '<<fade<<' '<<cull<<' '<<autoHeight<<' '<<mana<<' '<<smoothing<<' '<<font<<' '<<height
            <<' '<<trailColor<<' '<<cullColor;
         for(int t:threshold)out<<' '<<t;
@@ -166,12 +168,17 @@ struct Profiles {
     }
     bool load(std::istream& in) {
         std::string tag;
-        if(!(in>>tag) || tag!="AHB6" || !(in>>town>>hideout>>scaleResolution>>shadow>>smooth>>trail
+        if(!(in>>tag) || (tag!="AHB6" && tag!="AHB7") || !(in>>town>>hideout>>scaleResolution>>shadow>>smooth>>trail
             >>fade>>cull>>autoHeight>>mana>>smoothing>>font>>height>>trailColor>>cullColor)
             || smoothing<1 || smoothing>200 || font<8 || font>28 || height<0 || height>400)return false;
         for(auto& t:threshold)if(!(in>>t)||t<0||t>100)return false;
         for(auto& g:groups)if(!(in>>g.enabled>>g.damaged>>g.life>>g.shield>>g.frame>>g.width>>g.height
             >>g.segments>>g.offset>>g.text>>g.hp>>g.es>>g.border>>g.fg)||!g.valid())return false;
+        // Keep differences between groups when rebasing the old 8 px default.
+        if(tag=="AHB6")for(auto& g:groups) {
+            if(g.offset< -120)return false;
+            g.offset-=Style::legacyDefault;
+        }
         for(auto set:{&hidden,&party}) {
             int n;
             if(!(in>>n)||n<0||n>4096)return false;
@@ -315,21 +322,38 @@ struct Options {
     }
     bool enabled=false, icons=true, timers=true, decay=true, ids=false,damaged=false,merge=true;
     bool live=true,predict=true;
+    bool ignoreReserved=true;
+    bool autoReserve=true;
+    float reservedPct=0;
+    int usableLife(int total,int current,const Vital& health) const {
+        if(!ignoreReserved || total<=0)return total;
+        if(!autoReserve) {
+            int points=int(std::round(std::clamp(reservedPct,0.f,100.f)*100));
+            return std::max(1,int((int64_t(total)*(10000-points)+5000)/10000));
+        }
+        if(!health.Valid || health.Total!=total || health.ReservedFlat<0 ||
+           health.ReservedPercent<0 || health.ReservedPercent>10000)return total;
+        // Assume hundredths of a percent. Keep the denominator stable while taking damage.
+        auto available=int64_t(total)*(10000-health.ReservedPercent)/10000-health.ReservedFlat;
+        return available>0 && available>=current?int(available):total;
+    }
     bool debuffsOnly=false;
     int debuffOffset=0;
     bool showIcons() const { return debuffsOnly || icons; }
     bool needDecay() const { return !debuffsOnly && (bar || decay); }
-    int scale=100,offset=8,limit=5;
+    int scale=100,offset=Style::legacyDefault,limit=5; // Legacy global field.
 };
 struct Overlay {
     Options opt;
     Profiles profiles;
     int tab=2;
+    int selfTotal=0,selfUsable=0;
+    Vital selfHealth{};
     char filter[512]{},member[128]{};
     Atlas atlas;
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
-    void clear() { cache.clear(); hints.clear(); visible=overlaps=0; }
+    void clear() { selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -343,7 +367,7 @@ struct Overlay {
                <<' '<<opt.coverage<<' '<<opt.damagePerPoint<<' '<<opt.targetFactor<<' '<<opt.margin
                <<' '<<opt.live<<' '<<opt.predict<<' '<<opt.debuffsOnly<<' '<<opt.debuffOffset;
             profiles.save(out);
-            out<<"\nDecayMarker "<<opt.marker;
+            out<<"\nDecayMarker "<<opt.marker<<"\nUsableLife "<<opt.ignoreReserved<<' '<<opt.autoReserve<<' '<<opt.reservedPct;
         } else {
             Options v;
             std::ifstream in(file);
@@ -369,8 +393,12 @@ struct Overlay {
                     std::string key;
                     bool marker;
                     if(in>>key>>marker && key=="DecayMarker")opt.marker=marker;
+                    bool ignore,automatic;float percent;
+                    if(in>>key>>ignore>>automatic>>percent && key=="UsableLife" && percent>=0 && percent<=100) {
+                        opt.ignoreReserved=ignore;opt.autoReserve=automatic;opt.reservedPct=percent;
+                    }
                 }
-                else for(auto& g:profiles.groups){g.offset=opt.offset;g.damaged=opt.damaged;}
+                else for(auto& g:profiles.groups){g.offset=opt.offset-Style::legacyDefault;g.damaged=opt.damaged;}
             }
         }
     }
@@ -543,9 +571,18 @@ struct Overlay {
         std::vector<Item> list;
         std::map<decltype(groupKey(snap.Player)),size_t> groups;
         std::unordered_set<uint32_t> ids;
+        selfTotal=selfUsable=0;
         for(auto& e:snap.Entities) {
             int group=profiles.classify(e,snap.Player.Id);
             if(group<0 || !profiles.groups[group].enabled || !positioned(e) || !ids.insert(e.Id).second)continue;
+            if(group==6 && opt.ignoreReserved) {
+                auto addr=e.Components.Life?e.Components.Life:snap.Player.Components.Life;
+                selfHealth=opt.autoReserve && addr?ctx->Components.ReadLife(addr).Health:Vital{};
+                selfTotal=e.MaxHP;
+                selfUsable=opt.usableLife(e.MaxHP,e.CurrentHP,selfHealth);
+                e.MaxHP=selfUsable;
+                e.CurrentHP=std::min(e.CurrentHP,e.MaxHP);
+            }
             auto& style=profiles.groups[group];
             if(style.damaged && e.CurrentHP>=e.MaxHP && e.Id!=selected) continue;
             float x=0,y=0;
@@ -594,7 +631,7 @@ struct Overlay {
             anim.group=item.group;
             anim.mana=item.group==6 && snap.Vitals.MaxMP>0?
                 std::clamp(float(snap.Vitals.CurrentMP)/snap.Vitals.MaxMP,0.f,1.f):-1.f;
-            anim.step(profiles,item.x,item.y-profiles.groups[item.group].offset*k,
+            anim.step(profiles,item.x,item.y-profiles.groups[item.group].screenOffset(k),
                       std::clamp(float(e.CurrentHP)/e.MaxHP,0.f,1.f),dt);
         }
         std::sort(list.begin(),list.end(),[&](const Item& a,const Item& b){
@@ -711,6 +748,12 @@ struct Overlay {
             float phase=std::fmod(time*.18f+i*.133f,1.f);
             float fraction=1-.09f*std::floor(phase*11);
             e.CurrentHP=int(std::round(fraction*e.MaxHP));
+            if(i==6) {
+                int total=selfTotal>0?selfTotal:2178;
+                int usable=opt.autoReserve?(selfUsable>0?selfUsable:735):opt.usableLife(total,0,{});
+                e.MaxHP=opt.ignoreReserved?usable:total;
+                e.CurrentHP=std::max(1,int(std::round(fraction*usable)));
+            }
             e.MaxES=100;e.CurrentES=int(85*(1-phase));
             Status sample;sample.anim.group=i;sample.anim.mana=.6f;
             sample.anim.tail=std::min(1.f,fraction+.09f*(1-std::fmod(phase*11,1.f)));
@@ -741,7 +784,11 @@ struct Overlay {
         ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g.border),"%s",names[tab]);
         ImGui::SameLine();changed|=ImGui::Checkbox("Show this group",&g.enabled);
         ImGui::SameLine();
-        if(ImGui::Button("Reset group")){g=preset(tab);changed=true;}
+        if(ImGui::Button("Reset group")){
+            g=preset(tab);
+            if(tab==6){opt.ignoreReserved=true;opt.autoReserve=true;opt.reservedPct=0;}
+            changed=true;
+        }
         if(tab==4)ImGui::TextWrapped("Includes friendly monsters. The SDK does not identify their owner.");
         if(tab==5) {
             ImGui::TextWrapped("Only listed character names are shown. Party membership is not available from the SDK.");
@@ -757,11 +804,24 @@ struct Overlay {
             changed|=ImGui::Checkbox("Life",&g.life);
             changed|=ImGui::Checkbox("Energy shield",&g.shield);
             changed|=ImGui::Checkbox("Rarity frame",&g.frame);
-            if(tab==6)changed|=ImGui::Checkbox("Mana",&profiles.mana);
+            if(tab==6) {
+                changed|=ImGui::Checkbox("Mana",&profiles.mana);
+                changed|=ImGui::Checkbox("Ignore reserved life",&opt.ignoreReserved);
+                if(opt.ignoreReserved) {
+                    changed|=ImGui::Checkbox("Automatic reservation",&opt.autoReserve);
+                    ImGui::SetNextItemWidth(240);
+                    if(ImGui::SliderFloat("Reserved life",&opt.reservedPct,0.f,100.f,"%.2f%%",ImGuiSliderFlags_AlwaysClamp)) {
+                        opt.autoReserve=false;changed=true;
+                    }
+                    if(ImGui::IsItemHovered())ImGui::SetTooltip("Adjust to use a manual percentage. Ctrl-click to type an exact value.");
+                    if(selfTotal>0)ImGui::TextDisabled("%s usable life %d / %d",opt.autoReserve?"Auto":"Manual",selfUsable,selfTotal);
+                }
+            }
             changed|=slider("Width",g.width,30,300);
             changed|=slider("Height",g.height,2,32);
             changed|=slider("Segments",g.segments,1,20,"%d");
-            changed|=slider("Vertical offset",g.offset,-120,180);
+            changed|=slider("Vertical offset",g.offset,-Style::anchor,180);
+            ImGui::TextDisabled("0 = %d px above model at 100%% scale",Style::anchor);
             ImGui::TableNextColumn();ImGui::SeparatorText("Text and colours");
             changed|=ImGui::Combo("Text",&g.text,"None\0Percent\0Life\0Life / Max\0Percent + life\0");
             changed|=colour("Life colour",g.hp);

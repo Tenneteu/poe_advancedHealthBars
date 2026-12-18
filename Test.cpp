@@ -6,6 +6,37 @@ static int value=10, areaId=4, watched=0, exists=1;
 int main(int argc,char** argv) {
     HostAbi host{};
     {
+        bars::Options opt;
+        Vital life{};life.Valid=true;life.Total=2178;life.ReservedFlat=1443;
+        CHECK(opt.usableLife(2178,735,life)==735 && opt.usableLife(2178,300,life)==735);
+        life.ReservedFlat=0;life.ReservedPercent=6625;
+        CHECK(opt.usableLife(2178,735,life)==735);
+        life.Valid=false;CHECK(opt.usableLife(2178,300,life)==2178);
+        opt.autoReserve=false;opt.reservedPct=0;CHECK(opt.usableLife(2178,300,life)==2178);
+        opt.reservedPct=100;CHECK(opt.usableLife(2178,1,life)==1);
+        opt.reservedPct=66;CHECK(opt.usableLife(2178,300,life)==741);
+        opt.reservedPct=66.25f;CHECK(opt.usableLife(2178,300,life)==735);
+        opt.ignoreReserved=false;CHECK(opt.usableLife(2178,735,life)==2178);
+        std::cout<<"PASS - 735 usable life, damage, missing reservations, override and disabled mode\n";
+        bars::Profiles legacy;
+        for(auto& g:legacy.groups)g.offset=8;
+        legacy.groups[3].offset=18;
+        std::stringstream raw;legacy.save(raw);
+        auto old=raw.str();old.replace(old.find("AHB7"),4,"AHB6");
+        std::istringstream input(old);
+        bars::Profiles migrated;CHECK(migrated.load(input));
+        for(int i=0;i<7;++i) {
+            CHECK(migrated.groups[i].offset==(i==3?10:0));
+            CHECK(bars::preset(i).offset==0 && bars::preset(i).screenOffset(1)==150);
+            CHECK(bars::preset(i).screenOffset(1440.f/1080)==200);
+        }
+        migrated.groups[0].offset=8;
+        migrated.groups[1].offset=-150;
+        std::stringstream saved;migrated.save(saved);
+        bars::Profiles again;CHECK(again.load(saved));
+        CHECK(again.groups[0].screenOffset(1)==158 && again.groups[1].screenOffset(1)==0);
+        CHECK(again.groups[2].offset==0 && again.groups[3].offset==10);
+        std::cout<<"PASS - 150 px baseline, reset, scaling and one-time offset migration\n";
         bars::Profiles p;
         p.groups[2].width=147;p.groups[1].segments=6;p.groups[6].enabled=true;
         p.party.insert("Party member");p.groups[5].enabled=true;
@@ -212,8 +243,9 @@ int main(int argc,char** argv) {
         test.opt.bar=false;render();CHECK(firstX(track)<0 && firstX(purple)<0 && firstX(bright)<0);
         auto tmp=std::filesystem::temp_directory_path()/("AHB-settings-"+std::to_string(GetCurrentProcessId()));
         CHECK(std::filesystem::create_directory(tmp));
-        test.opt.bar=true;test.opt.marker=true;test.settings(tmp,true);
+        test.opt.bar=true;test.opt.marker=true;test.opt.autoReserve=false;test.opt.reservedPct=66.25f;test.settings(tmp,true);
         bars::Overlay restored;restored.settings(tmp,false);
+        CHECK(!restored.opt.autoReserve && restored.opt.reservedPct==66.25f);
         CHECK(restored.opt.bar && restored.opt.marker && !restored.opt.coverage && restored.profiles.cull);
         auto path=tmp/"bars.ini";
         std::ifstream input(path,std::ios::binary);
@@ -228,6 +260,7 @@ int main(int argc,char** argv) {
     b.DrawUI();
     CHECK(b.overlay.visible==1 && b.overlay.overlaps==4);
     CHECK(reads==1 && b.overlay.cache.size()==1 && b.overlay.cache.contains(472));
+    CHECK(b.overlay.cache.at(472).anim.y==350);
     CHECK(refreshes==1 && b.overlay.cache.at(472).motion.x==512);
     Probe g;
     PluginSDK_AttachHost(&g,&host,".");

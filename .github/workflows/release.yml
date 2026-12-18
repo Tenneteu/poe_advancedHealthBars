@@ -1,0 +1,41 @@
+name: Release plugin
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate version, build and test
+        shell: pwsh
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          if ($tag -cnotmatch '^v\d+\.\d+\.\d+$') { throw 'Expected vX.Y.Z' }
+          $version = $tag.Substring(1)
+          $source = Get-Content -Raw poe_advancedHealthBars.cpp
+          if (!$source.Contains('POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","' + $version + '"')) {
+            throw 'Tag and plugin version differ'
+          }
+          ./build.ps1
+          $zip = [IO.Compression.ZipFile]::OpenRead((Resolve-Path poe_advancedHealthBars.zip).Path)
+          try {
+            if ($zip.Entries.Count -ne 1 -or $zip.Entries[0].FullName.Replace('\','/') -cne 'Plugins/poe_advancedHealthBars/poe_advancedHealthBars.dll' -or $zip.Entries[0].Length -eq 0) {
+              throw 'Invalid plugin archive'
+            }
+          } finally { $zip.Dispose() }
+          Get-FileHash poe_advancedHealthBars.zip | Format-List
+      - name: Publish tagged ZIP
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          gh release create $tag poe_advancedHealthBars.zip --verify-tag --title "Advanced Health Bars $tag" --generate-notes

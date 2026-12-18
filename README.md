@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.6.2
+# Advanced Health Bars 0.6.3
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -6,13 +6,21 @@ A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts an
 
 Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and checks the pinned ExamplePlugin SDK archive, or accepts -Sdk pointing at its POEFixer directory. It runs synthetic tests before copying the DLL. In POEFixer, open Plugins > Plugin Manager > Add from GitHub and enter https://github.com/Tenneteu/poe_advancedHealthBars. If upgrading from DecayProbe, disable the old plugin first and back up its bars.ini and captures folder. Copy them into Plugins/poe_advancedHealthBars before enabling this build. Reload the DLL or restart the host. Enable Show health bars in Advanced Health Bars. Avoid double drawing by disabling the host's own enemy bars.
 
+## Tagged releases
+
+Push a version tag matching the plugin version (for example `v0.6.3`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+
 ## Animated groups
+
+Under **You**, **Ignore reserved life** uses available life for bar fill, text and damage filtering. Adjust **Reserved life** from 0% to 100% to switch to manual mode. Ctrl-click to type an exact percentage. For example, 66.25% leaves 735 out of 2,178 life. Manual mode rounds to the nearest point with a minimum of 1. Enable **Automatic reservation** to use SDK values again. Auto assumes hundredths of a percent plus flat reservation. Missing or inconsistent data falls back to full maximum life.
 
 Click an animated preview to open Appearance for that group. Previews use the game overlay scale and wrap to additional rows as needed. They show bar styles even in Debuffs only mode. Sample debuffs show stacks, timers and icon offsets. Enemy samples build Decay while life falls. Debuffs only still hides bars during gameplay. Disabled groups stay selectable. Configure visibility, damage filtering, life, shield, frame, size, segments, offset, labels and colours per group. You can also show your own mana. The four enemy groups start enabled.
 
 Minions includes friendly monsters regardless of owner. Party uses a local list of exact character names and does not verify party membership. You uses the local player. These three groups default to off.
 
 Behaviour controls towns, hideouts, scaling, text, movement, damage trails, fades and culling markers. Smoothing defaults to off. Disable Use model height to set a fixed world height. Reset thresholds restores 30/20/10/5 percent for Normal through Unique. These are configurable visual guides. Hidden monsters filters by metadata path across area levels.
+
+Vertical offset starts at 0 for each group. This places bars 150 px above the projected model anchor before bar and resolution scaling. Positive values move up. Use -150 to align with the model anchor. The preview shows adjustments relative to the shared baseline. Old offsets of 8 become 0, and custom offsets keep their difference from 8. Debuff spacing is unchanged.
 
 Existing display preferences migrate on load. Reset all restores display defaults and clears the party and hidden lists after confirmation. Recordings remain on disk.
 
