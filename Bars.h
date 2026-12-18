@@ -216,6 +216,10 @@ struct Options {
     }
     bool enabled=false, icons=true, timers=true, decay=true, ids=false,damaged=false,merge=true;
     bool live=true,predict=true;
+    bool debuffsOnly=false;
+    int debuffOffset=0;
+    bool showIcons() const { return debuffsOnly || icons; }
+    bool needDecay() const { return !debuffsOnly && (bar || decay); }
     int scale=100,offset=8,limit=5;
 };
 struct Overlay {
@@ -235,7 +239,7 @@ struct Overlay {
                <<opt.damaged<<' '<<opt.merge<<' '<<opt.scale<<' '<<opt.offset<<' '<<opt.limit
                <<' '<<opt.bar<<' '<<opt.rate<<' '<<opt.duration<<' '<<opt.calibrated
                <<' '<<opt.coverage<<' '<<opt.damagePerPoint<<' '<<opt.targetFactor<<' '<<opt.margin
-               <<' '<<opt.live<<' '<<opt.predict;
+               <<' '<<opt.live<<' '<<opt.predict<<' '<<opt.debuffsOnly<<' '<<opt.debuffOffset;
         } else {
             Options v;
             std::ifstream in(file);
@@ -249,7 +253,10 @@ struct Overlay {
                        v.damagePerPoint>=.001f && v.damagePerPoint<=100000 && v.targetFactor>=0 &&
                        v.targetFactor<=10 && v.margin>=0 && v.margin<=90) {
                         opt=v;
-                        if(in>>v.live>>v.predict)opt=v;
+                        if(in>>v.live>>v.predict) {
+                            opt=v;
+                            if(in>>v.debuffsOnly>>v.debuffOffset && v.debuffOffset>=-120 && v.debuffOffset<=180)opt=v;
+                        }
                     }
                 }
             }
@@ -270,47 +277,52 @@ struct Overlay {
         int r=std::clamp(e.Rarity,0,3);
         float w=std::round(widths[r]*k),h=std::max(3.f,std::round(heights[r]*k));
         float l=std::round(x-w/2),right=l+w,top=std::round(y)-h;
-        float life=std::clamp(float(e.CurrentHP)/std::max(1,e.MaxHP),0.f,1.f);
-        float edge=l+std::max(1.f,std::round(w*life));
-        dl->AddRectFilled({l-2,top-2},{right+2,top+h+2},ink);
-        dl->AddRectFilled({l,top},{right,top+h},IM_COL32(44,23,31,255));
-        ImU32 bright=IM_COL32(250,91,72,255),dark=IM_COL32(166,28,34,255);
-        dl->AddRectFilledMultiColor({l,top},{edge,top+h},bright,bright,dark,dark);
-        dl->AddRect({l-1,top-1},{right+1,top+h+1},selected?IM_COL32_WHITE:frames[r]);
-        if(e.MaxES>0 && e.CurrentES>0) {
-            float end=l+w*std::clamp(float(e.CurrentES)/e.MaxES,0.f,1.f);
-            dl->AddRectFilled({l-1,top-6*k},{right+1,top-1},ink);
-            dl->AddRectFilled({l,top-5*k},{end,top-2*k},IM_COL32(91,204,255,255));
-            top-=5*k;
-        }
         char text[96];
-        if(opt.bar && (s.decay>=0 || s.tracker)) {
-            float t=std::round(y)+3, depth=std::max(3.f,std::round(4*k));
-            dl->AddRectFilled({l-1,t-1},{right+1,t+depth+1},ink);
-            dl->AddRectFilled({l,t},{right,t+depth},IM_COL32(45,24,64,255));
-            float fraction=opt.coverage?opt.coverageFill(s.decay,e.CurrentHP):opt.fill(s.decay);
-            bool full=fraction>=1 && (opt.coverage || opt.calibrated);
-            if(fraction>0) {
-                float end=l+(fraction>=1?w:std::clamp(std::floor(w*fraction),1.f,w-1));
-                ImU32 a=full?IM_COL32(243,192,255,255):IM_COL32(194,126,255,255);
-                ImU32 b=full?IM_COL32(194,87,255,255):IM_COL32(119,49,203,255);
-                dl->AddRectFilledMultiColor({l,t},{end,t+depth},a,a,b,b);
+        if(opt.debuffsOnly) {
+            if(s.icons.empty()) return;
+            top=std::round(y);
+        } else {
+            float life=std::clamp(float(e.CurrentHP)/std::max(1,e.MaxHP),0.f,1.f);
+            float edge=l+std::max(1.f,std::round(w*life));
+            dl->AddRectFilled({l-2,top-2},{right+2,top+h+2},ink);
+            dl->AddRectFilled({l,top},{right,top+h},IM_COL32(44,23,31,255));
+            ImU32 bright=IM_COL32(250,91,72,255),dark=IM_COL32(166,28,34,255);
+            dl->AddRectFilledMultiColor({l,top},{edge,top+h},bright,bright,dark,dark);
+            dl->AddRect({l-1,top-1},{right+1,top+h+1},selected?IM_COL32_WHITE:frames[r]);
+            if(e.MaxES>0 && e.CurrentES>0) {
+                float end=l+w*std::clamp(float(e.CurrentES)/e.MaxES,0.f,1.f);
+                dl->AddRectFilled({l-1,top-6*k},{right+1,top-1},ink);
+                dl->AddRectFilled({l,top-5*k},{end,top-2*k},IM_COL32(91,204,255,255));
+                top-=5*k;
             }
-            if(opt.coverage && opt.singleCovers(s.decay,e.CurrentHP,e.CurrentES))
-                dl->AddRect({l-1,t-1},{right+1,t+depth+1},IM_COL32(255,209,75,255));
-            if(opt.coverage || !opt.calibrated || s.decay<0)
-                label(dl,right+6*k,t+depth/2,13*k,lavender,s.decay<0?"?":"~");
-            y=t+depth+1;
-        }
-        if(opt.ids || selected || r>=2) {
-            std::string tag;
-            if(opt.ids || selected) tag="#"+std::to_string(e.Id)+"  ";
-            if(r>=2) tag+=std::to_string(int(std::ceil(life*100)))+"%";
-            label(dl,x,y+8*k,12*k,IM_COL32_WHITE,tag.c_str());
+            if(opt.bar && (s.decay>=0 || s.tracker)) {
+                float t=std::round(y)+3, depth=std::max(3.f,std::round(4*k));
+                dl->AddRectFilled({l-1,t-1},{right+1,t+depth+1},ink);
+                dl->AddRectFilled({l,t},{right,t+depth},IM_COL32(45,24,64,255));
+                float fraction=opt.coverage?opt.coverageFill(s.decay,e.CurrentHP):opt.fill(s.decay);
+                bool full=fraction>=1 && (opt.coverage || opt.calibrated);
+                if(fraction>0) {
+                    float end=l+(fraction>=1?w:std::clamp(std::floor(w*fraction),1.f,w-1));
+                    ImU32 a=full?IM_COL32(243,192,255,255):IM_COL32(194,126,255,255);
+                    ImU32 b=full?IM_COL32(194,87,255,255):IM_COL32(119,49,203,255);
+                    dl->AddRectFilledMultiColor({l,t},{end,t+depth},a,a,b,b);
+                }
+                if(opt.coverage && opt.singleCovers(s.decay,e.CurrentHP,e.CurrentES))
+                    dl->AddRect({l-1,t-1},{right+1,t+depth+1},IM_COL32(255,209,75,255));
+                if(opt.coverage || !opt.calibrated || s.decay<0)
+                    label(dl,right+6*k,t+depth/2,13*k,lavender,s.decay<0?"?":"~");
+                y=t+depth+1;
+            }
+            if(opt.ids || selected || r>=2) {
+                std::string tag;
+                if(opt.ids || selected) tag="#"+std::to_string(e.Id)+"  ";
+                if(r>=2) tag+=std::to_string(int(std::ceil(life*100)))+"%";
+                label(dl,x,y+8*k,12*k,IM_COL32_WHITE,tag.c_str());
+            }
         }
         float icon=std::round(22*k),gap=std::max(2.f,std::round(2*k));
-        int n=opt.icons ? std::min(int(s.icons.size()),opt.limit) : 0;
-        bool badge=opt.decay && (s.decay>=0 || s.tracker);
+        int n=opt.showIcons() ? std::min(int(s.icons.size()),opt.limit) : 0;
+        bool badge=!opt.debuffsOnly && opt.decay && (s.decay>=0 || s.tracker);
         float badgeW=0;
         if(badge) {
             if(s.decay>=0) snprintf(text,sizeof(text),"D %d",s.decay);
@@ -318,7 +330,7 @@ struct Overlay {
             badgeW=ImGui::GetFont()->CalcTextSizeA(13*k,10000,0,text).x+10*k;
         }
         float left=std::round(x-(n*(icon+gap)-(n&&!badge?gap:0)+badgeW)/2);
-        float bottom=top-4*k,up=bottom-icon;
+        float bottom=top-(4+opt.debuffOffset)*k,up=bottom-icon;
         if(badge) {
             dl->AddRectFilled({left,up},{left+badgeW,bottom},IM_COL32(38,15,55,250),2);
             dl->AddRect({left,up},{left+badgeW,bottom},IM_COL32(176,106,231,255),2);
@@ -351,7 +363,7 @@ struct Overlay {
     void draw(const Context* ctx,const fs::path& dir,uint32_t selected) {
         visible=overlaps=0;
         if(!opt.enabled || !ctx->Game.IsInGame() || ctx->Game.IsTownOrHideout()) { clear(); return; }
-        if(opt.icons) atlas.load(ctx->D3DDevice,dir);
+        if(opt.showIcons()) atlas.load(ctx->D3DDevice,dir);
         auto snap=ctx->Game.GetSnapshot(EntityType::Monster);
         if(snap.IsTown || snap.IsHideout){clear();return;}
         if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
@@ -427,13 +439,14 @@ struct Overlay {
                     if(wc->Stats)comp.Stats=wc->Stats;
                 }
                 s.icons.clear(); s.tracker=false; s.decay=-1;
-                if(opt.icons || opt.decay || opt.bar) {
+                if(opt.showIcons() || opt.needDecay()) {
                     if(comp.Buffs)aggregate(s,ctx->Components.EnumerateBuffs(comp.Buffs),atlas);
-                    if((opt.decay || opt.bar) && comp.Stats && (s.tracker || e.Id==selected || !comp.Buffs))
+                    if(opt.needDecay() && comp.Stats && (s.tracker || e.Id==selected || !comp.Buffs))
                         for(auto& st:ctx->Components.EnumerateStats(comp.Stats))
                             if(st.Key==decayKey && st.Source==StatSource::Items) s.decay=st.Value;
                 }
             }
+            if(opt.debuffsOnly && s.icons.empty())continue;
             paint(dl,e,s,viewport->Pos.x+item.x,viewport->Pos.y+item.y,k,e.Id==selected);
             ++visible;
         }
@@ -444,18 +457,26 @@ struct Overlay {
         ImGui::SameLine();
         ImGui::TextDisabled("%u drawn   %u overlapping",visible,overlaps);
         if(ImGui::CollapsingHeader("Health bar settings and sample",ImGuiTreeNodeFlags_DefaultOpen)) {
-            if(opt.icons)atlas.load(ctx->D3DDevice,dir);
-            ImGui::TextDisabled("Sample only    /    D = raw Decay stat 27463");
+            changed|=ImGui::Checkbox("Debuffs only",&opt.debuffsOnly);
+            changed|=ImGui::SliderInt("Debuff vertical offset",&opt.debuffOffset,-120,180,"%d px",ImGuiSliderFlags_AlwaysClamp);
+            ImGui::TextDisabled("Positive moves icons up. Negative moves them down.");
+            if(opt.showIcons())atlas.load(ctx->D3DDevice,dir);
+            ImGui::TextDisabled(opt.debuffsOnly?"Sample only    /    line marks the enemy anchor":"Sample only    /    D = raw Decay stat 27463");
             Entity example{}; example.Rarity=2;example.CurrentHP=730;example.MaxHP=1000;
             example.CurrentES=40;example.MaxES=100;
             Status sample; sample.decay=opt.coverage?47:int(.68f*opt.rate*opt.duration);
             sample.icons={{"withered",6,5,1},{"curse_chaos_weakness",1,3.8f,2},{"contagion",1,2.1f,3},{"hinder",1,1.3f,4}};
             auto p=ImGui::GetCursorScreenPos();
             float k=opt.scale*.01f;
-            paint(ImGui::GetWindowDrawList(),example,sample,p.x+ImGui::GetContentRegionAvail().x/2,p.y+46*k,k,false);
-            ImGui::Dummy({1,78*k});
+            float cx=p.x+ImGui::GetContentRegionAvail().x/2;
+            float anchor=p.y+(46+std::max(0,opt.debuffOffset))*k;
+            auto drawList=ImGui::GetWindowDrawList();
+            if(opt.debuffsOnly)drawList->AddLine({cx-35*k,anchor},{cx+35*k,anchor},IM_COL32(140,140,140,180));
+            paint(drawList,example,sample,cx,anchor,k,false);
+            ImGui::Dummy({1,(78+std::abs(opt.debuffOffset))*k});
+            ImGui::BeginDisabled(opt.debuffsOnly);
             changed|=ImGui::Checkbox("Purple Soulrend bar",&opt.bar);
-            if(opt.bar) {
+            if(opt.bar && !opt.debuffsOnly) {
                 changed|=ImGui::Checkbox("Estimate stored damage / remaining HP",&opt.coverage);
                 if(opt.coverage) {
                     ImGui::TextWrapped("~ Estimated Decay bonus only. Bright purple covers current HP. Gold estimates one debuff can cover HP with no shield. Target modifiers and temporary buffs require manual calibration.");
@@ -482,14 +503,17 @@ struct Overlay {
                     ImGui::TreePop();
                 }
             }
-            if(opt.icons && !atlas.view)ImGui::TextDisabled("Using letter labels until the local icon atlas is available.");
-            changed|=ImGui::Checkbox("Debuff icons",&opt.icons); ImGui::SameLine();
-            changed|=ImGui::Checkbox("Timers",&opt.timers); ImGui::SameLine();
-            changed|=ImGui::Checkbox("Decay value",&opt.decay);
+            ImGui::EndDisabled();
+            if(opt.showIcons() && !atlas.view)ImGui::TextDisabled("Using letter labels until the local icon atlas is available.");
+            if(!opt.debuffsOnly) {
+                changed|=ImGui::Checkbox("Debuff icons",&opt.icons); ImGui::SameLine();
+                changed|=ImGui::Checkbox("Decay value",&opt.decay); ImGui::SameLine();
+                changed|=ImGui::Checkbox("Show entity IDs",&opt.ids);
+            }
+            changed|=ImGui::Checkbox("Timers",&opt.timers);
             changed|=ImGui::Checkbox("Merge duplicate health bars",&opt.merge);
             changed|=ImGui::Checkbox("Refresh render positions each frame",&opt.live);
             changed|=ImGui::Checkbox("Predict motion between updates",&opt.predict);
-            changed|=ImGui::Checkbox("Show entity IDs",&opt.ids); ImGui::SameLine();
             changed|=ImGui::Checkbox("Damaged only",&opt.damaged);
             changed|=ImGui::SliderInt("Scale",&opt.scale,65,200,"%d%%",ImGuiSliderFlags_AlwaysClamp);
             changed|=ImGui::SliderInt("Vertical offset",&opt.offset,-120,180,"%d px",ImGuiSliderFlags_AlwaysClamp);

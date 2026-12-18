@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.5.1
+# Advanced Health Bars 0.5.2
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -11,6 +11,12 @@ Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and
 The purple strip estimates the bonus from stored Decay as a proportion of remaining life. Bright purple means estimated coverage reaches 100%. Gold means one debuff duration can theoretically cover current HP with no shield. All damage predictions carry a ~. A ? means the tracker is present without a usable amount. No indicator guarantees a kill.
 
 The estimate multiplies stored Decay by the selected bonus damage per point, a manual target multiplier and the remaining fraction after a safety margin. Gold additionally caps usable Decay at consumption per second times debuff duration. The two provisional profiles assume a particular level 21 setup. Choose normal or 10 Demonflame manually. Current gear, resistance, curses, Wither, immunity, temporary buffs, ongoing generation and recovery are not automatically modeled. Shield is separate. Switch off coverage to show stored duration instead.
+
+## Debuffs only
+
+Keep Custom enemy health bars enabled and select **Debuffs only** under Health bar settings and sample. The overlay displays tracked icons, stacks and optional timers. Enemies without tracked debuffs have no row. Switch the mode off to restore your previous bar settings.
+
+**Debuff vertical offset** moves the icon row independently of the overall vertical offset in either mode. Positive values move up and negative values move down. The range is −120 to +180 pixels at 100% scale. Start at zero and adjust the row above the built-in bars.
 
 ## Movement
 

@@ -143,6 +143,28 @@ int main(int argc,char** argv) {
     b.overlay.opt.enabled=true;
     reads=0;
     ImGui::NewFrame();
+    {
+        bars::Overlay test;
+        test.opt.debuffsOnly=true; test.opt.icons=false; test.opt.ids=true;
+        Entity enemy{}; enemy.Rarity=2;enemy.CurrentHP=500;enemy.MaxHP=1000;
+        enemy.CurrentES=enemy.MaxES=100;
+        bars::Status st;st.decay=1000;st.tracker=true;
+        auto dl=ImGui::GetBackgroundDrawList();
+        auto render=[&]{test.paint(dl,enemy,st,400,400,1,true);};
+        int start=dl->VtxBuffer.Size;
+        render();CHECK(dl->VtxBuffer.Size==start && !test.opt.needDecay());
+        st.icons={{"withered",4,5,1}};
+        render();CHECK(dl->VtxBuffer.Size>start);
+        float y=dl->VtxBuffer[start].pos.y;
+        for(int offset:{-30,55}) {
+            test.opt.debuffOffset=offset;
+            int next=dl->VtxBuffer.Size;
+            render();CHECK(std::abs(dl->VtxBuffer[next].pos.y-y+offset)<.01f);
+        }
+        test.opt.debuffsOnly=false;
+        CHECK(test.opt.ids && test.opt.needDecay() && !test.opt.showIcons());
+        std::cout<<"PASS - debuffs only, empty row, offsets and full mode restoration\n";
+    }
     b.DrawUI();
     CHECK(b.overlay.visible==1 && b.overlay.overlaps==4);
     CHECK(reads==1 && b.overlay.cache.size()==1 && b.overlay.cache.contains(472));
@@ -168,7 +190,9 @@ int main(int argc,char** argv) {
     std::cout<<"PASS - ImGui, overlap grouping, separate IDs and filtering\n";
     if(argc>1) {
         auto& atlas=b.overlay.atlas;
-        CHECK(atlas.view && atlas.cells.at("soulrend")==754 && atlas.cells.at("withered")==2);
+        // POEFixer may reorder cells when it updates the local icon catalog.
+        CHECK(atlas.view && atlas.cells.contains("soulrend") && atlas.cells.contains("withered"));
+        CHECK(atlas.cells.at("soulrend")!=atlas.cells.at("withered"));
         std::cout<<"PASS - loaded local debuff atlas via D3D11 WARP\n";
         for(int file=2;file<argc;++file) {
             std::ifstream src(argv[file]); CHECK(src);
