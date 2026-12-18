@@ -186,6 +186,45 @@ int main(int argc,char** argv) {
         CHECK(test.opt.ids && test.opt.needDecay() && !test.opt.showIcons());
         std::cout<<"PASS - debuffs only, empty row, offsets and full mode restoration\n";
     }
+    {
+        bars::Overlay test;
+        test.opt.marker=true;test.opt.coverage=false;test.opt.damagePerPoint=10;
+        test.opt.decay=false;test.profiles.cull=true;
+        Entity enemy{};enemy.Rarity=2;enemy.CurrentHP=15000;enemy.MaxHP=20000;
+        bars::Status st;st.decay=800;
+        auto dl=ImGui::GetBackgroundDrawList();
+        constexpr auto purple=IM_COL32(194,126,255,255),bright=IM_COL32(243,192,255,255);
+        constexpr auto track=IM_COL32(45,24,64,255);
+        int start=0;
+        auto render=[&]{
+            start=dl->VtxBuffer.Size;
+            test.paint(dl,enemy,st,400,400,1,false);
+        };
+        auto firstX=[&](ImU32 color){
+            for(int j=start;j<dl->VtxBuffer.Size;++j)
+                if(dl->VtxBuffer[j].col==color)return dl->VtxBuffer[j].pos.x;
+            return -1.f;
+        };
+        render();CHECK(firstX(purple)==389 && firstX(track)<0);
+        enemy.CurrentHP=8000;render();CHECK(firstX(bright)==389 && firstX(track)<0);
+        st.decay=-1;render();CHECK(firstX(purple)<0 && firstX(bright)<0);
+        st.decay=800;test.opt.marker=false;render();CHECK(firstX(track)==350);
+        test.opt.bar=false;render();CHECK(firstX(track)<0 && firstX(purple)<0 && firstX(bright)<0);
+        auto tmp=std::filesystem::temp_directory_path()/("AHB-settings-"+std::to_string(GetCurrentProcessId()));
+        CHECK(std::filesystem::create_directory(tmp));
+        test.opt.bar=true;test.opt.marker=true;test.settings(tmp,true);
+        bars::Overlay restored;restored.settings(tmp,false);
+        CHECK(restored.opt.bar && restored.opt.marker && !restored.opt.coverage && restored.profiles.cull);
+        auto path=tmp/"bars.ini";
+        std::ifstream input(path,std::ios::binary);
+        std::string saved((std::istreambuf_iterator<char>(input)),{});input.close();
+        auto end=saved.find("DecayMarker");CHECK(end!=std::string::npos);
+        std::filesystem::resize_file(path,end);
+        restored.settings(tmp,false);
+        CHECK(restored.opt.bar && !restored.opt.marker && restored.profiles.cull);
+        std::filesystem::remove(path);std::filesystem::remove(tmp);
+        std::cout<<"PASS - 40% Decay threshold, coverage, missing values, separate bar, off and settings migration\n";
+    }
     b.DrawUI();
     CHECK(b.overlay.visible==1 && b.overlay.overlaps==4);
     CHECK(reads==1 && b.overlay.cache.size()==1 && b.overlay.cache.contains(472));
@@ -237,6 +276,14 @@ int main(int argc,char** argv) {
             int start=dl->VtxBuffer.Size;
             test.preview();
             bool found=false;
+            int bars=0,badges=0,icons=0;
+            for(int j=start;j<dl->VtxBuffer.Size;++j) {
+                auto color=dl->VtxBuffer[j].col;
+                if(color==IM_COL32(45,24,64,255))++bars;
+                if(color==IM_COL32(38,15,55,250))++badges;
+                if(color==IM_COL32(169,146,115,245))++icons;
+            }
+            CHECK(bars==16 && badges>0 && icons>0);
             for(int j=start;j+3<dl->VtxBuffer.Size;++j) {
                 auto v=dl->VtxBuffer.Data+j;
                 if(v[0].col!=rare.hp || v[1].col!=rare.hp)continue;

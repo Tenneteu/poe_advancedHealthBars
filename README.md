@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.6.1
+# Advanced Health Bars 0.6.2
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -8,7 +8,7 @@ Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and
 
 ## Animated groups
 
-Click an animated preview to open Appearance for that group. Previews use the game overlay scale and wrap to additional rows as needed. They show bar styles even in Debuffs only mode. Use Debuffs & Soulrend to preview icon offsets. Disabled groups stay selectable. Configure visibility, damage filtering, life, shield, frame, size, segments, offset, labels and colours per group. You can also show your own mana. The four enemy groups start enabled.
+Click an animated preview to open Appearance for that group. Previews use the game overlay scale and wrap to additional rows as needed. They show bar styles even in Debuffs only mode. Sample debuffs show stacks, timers and icon offsets. Enemy samples build Decay while life falls. Debuffs only still hides bars during gameplay. Disabled groups stay selectable. Configure visibility, damage filtering, life, shield, frame, size, segments, offset, labels and colours per group. You can also show your own mana. The four enemy groups start enabled.
 
 Minions includes friendly monsters regardless of owner. Party uses a local list of exact character names and does not verify party membership. You uses the local player. These three groups default to off.
 
@@ -18,7 +18,9 @@ Existing display preferences migrate on load. Reset all restores display default
 
 ## Reading the bar
 
-The purple strip estimates the bonus from stored Decay as a proportion of remaining life. Bright purple means estimated coverage reaches 100%. Gold means one debuff duration can theoretically cover current HP with no shield. All damage predictions carry a ~. A ? means the tracker is present without a usable amount. No indicator guarantees a kill.
+**Decay display** applies to all enemy groups. Choose Off, Separate bar or Life bar threshold. The threshold requires Life and always uses estimated stored damage divided by maximum life. For example, 8,000 estimated damage against 20,000 maximum life places the marker at 40%. It brightens once remaining life falls to 8,000 or less. A gold tip indicates estimated single-application coverage without energy shield. The regular Culling Strike setting is independent.
+
+The purple strip estimates the bonus from stored Decay as a proportion of remaining life. Bright purple means estimated coverage reaches 100%. Gold means one debuff duration can theoretically cover current HP with no shield. The strip uses ~ for estimates. A ? means the tracker is present without a usable amount. No indicator guarantees a kill.
 
 The estimate multiplies stored Decay by the selected bonus damage per point, a manual target multiplier and the remaining fraction after a safety margin. Gold additionally caps usable Decay at consumption per second times debuff duration. The two provisional profiles assume a particular level 21 setup. Choose normal or 10 Demonflame manually. Current gear, resistance, curses, Wither, immunity, temporary buffs, ongoing generation and recovery are not automatically modeled. Shield is separate. Switch off coverage to show stored duration instead.
 

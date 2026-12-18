@@ -308,7 +308,7 @@ struct Options {
     bool singleCovers(int pool,int hp,int shield) const {
         return hp>0 && shield==0 && damage(pool,true)>=hp;
     }
-    bool bar=true, calibrated=false;
+    bool bar=true, calibrated=false, marker=false;
     float rate=2115.2f,duration=1.591f;
     float fill(int amount) const {
         return std::clamp(amount/(rate*duration),0.f,1.f);
@@ -343,6 +343,7 @@ struct Overlay {
                <<' '<<opt.coverage<<' '<<opt.damagePerPoint<<' '<<opt.targetFactor<<' '<<opt.margin
                <<' '<<opt.live<<' '<<opt.predict<<' '<<opt.debuffsOnly<<' '<<opt.debuffOffset;
             profiles.save(out);
+            out<<"\nDecayMarker "<<opt.marker;
         } else {
             Options v;
             std::ifstream in(file);
@@ -363,7 +364,12 @@ struct Overlay {
                     }
                 }
                 Profiles loaded;
-                if(loaded.load(in)) profiles=std::move(loaded);
+                if(loaded.load(in)) {
+                    profiles=std::move(loaded);
+                    std::string key;
+                    bool marker;
+                    if(in>>key>>marker && key=="DecayMarker")opt.marker=marker;
+                }
                 else for(auto& g:profiles.groups){g.offset=opt.offset;g.damaged=opt.damaged;}
             }
         }
@@ -405,6 +411,19 @@ struct Overlay {
                     float xx=l+w*profiles.threshold[r]*.01f;
                     dl->AddLine({xx,top-1},{xx,top+h+1},profiles.cullColor,std::max(1.f,k));
                 }
+                if(r<4 && opt.bar && opt.marker && s.decay>0 && e.MaxHP>0) {
+                    float estimate=opt.damage(s.decay,false);
+                    if(estimate>0) {
+                        float thick=std::min(w,std::max(2.f,std::round(2*k)));
+                        float xx=std::clamp(std::round(l+w*std::min(1.f,estimate/e.MaxHP)-thick*.5f),l,right-thick);
+                        bool covered=estimate>=e.CurrentHP;
+                        dl->AddRectFilled({xx-1,top},{xx+thick+1,top+h},ink);
+                        dl->AddRectFilled({xx,top},{xx+thick,top+h},
+                            covered?IM_COL32(243,192,255,255):IM_COL32(194,126,255,255));
+                        if(opt.singleCovers(s.decay,e.CurrentHP,e.CurrentES))
+                            dl->AddRectFilled({xx,top},{xx+thick,top+std::min(2.f,h/2)},IM_COL32(255,209,75,255));
+                    }
+                }
                 if(g.frame || selected)dl->AddRect({l-1,top-1},{right+1,top+h+1},selected?IM_COL32_WHITE:g.border);
             } else top=y;
             if(g.shield && e.MaxES>0 && e.CurrentES>0) {
@@ -418,7 +437,7 @@ struct Overlay {
                 dl->AddRectFilled({l,y+2*k},{l+w*s.anim.mana,y+5*k},IM_COL32(58,126,244,255));
                 y+=6*k;
             }
-            if(r<4 && opt.bar && (s.decay>=0 || s.tracker)) {
+            if(r<4 && opt.bar && !opt.marker && (s.decay>=0 || s.tracker)) {
                 float t=std::round(y)+3, depth=std::max(3.f,std::round(4*k));
                 dl->AddRectFilled({l-1,t-1},{right+1,t+depth+1},ink);
                 dl->AddRectFilled({l,t},{right,t+depth},IM_COL32(45,24,64,255));
@@ -446,10 +465,9 @@ struct Overlay {
                 label(dl,x,y+(profiles.font*.5f+3)*k,profiles.font*k,g.fg,tag.c_str());
             }
         }
-        if(stylePreview)return;
         float icon=std::round(22*k),gap=std::max(2.f,std::round(2*k));
         int n=opt.showIcons() ? std::min(int(s.icons.size()),opt.limit) : 0;
-        bool badge=!opt.debuffsOnly && opt.decay && (s.decay>=0 || s.tracker);
+        bool badge=(stylePreview || !opt.debuffsOnly) && opt.decay && (s.decay>=0 || s.tracker);
         float badgeW=0;
         if(badge) {
             if(s.decay>=0) snprintf(text,sizeof(text),"D %d",s.decay);
@@ -636,17 +654,34 @@ struct Overlay {
         if(opt.debuffsOnly){ImGui::SameLine();ImGui::TextDisabled(" /  Debuffs only is on in game");}
 
         // Fit the layout around the bars, keeping their actual pixel scale.
+        constexpr int counts[]={1,2,3,4,1,1,1};
         float widths[7],above=36,below=24;
         for(int i=0;i<7;++i) {
             const auto& g=profiles.groups[i];
             widths[i]=std::max(g.width*k+22,ImGui::CalcTextSize(names[i]).x+36);
             if(g.text || opt.ids) {
                 std::string tag=opt.ids?"#106  ":"";
-                if(g.text)tag+=g.text==3?"1000 / 1000":g.text==4?"100%  1000":g.text==2?"1000":"100%";
+                if(g.text)tag+=g.text==3?"30000 / 30000":g.text==4?"100%  30000":g.text==2?"30000":"100%";
                 widths[i]=std::max(widths[i],ImGui::CalcTextSize(tag.c_str()).x*profiles.font*k/ImGui::GetFontSize()+12);
             }
-            above=std::max(above,8+k*(g.offset+(g.life?g.height:0)+(g.shield?6:0)));
-            below=std::max(below,6+k*((i==6 && profiles.mana?6:0)+(g.text || opt.ids?profiles.font+3:0)-g.offset));
+            int icons=opt.showIcons()?std::min(counts[i],opt.limit):0;
+            bool badge=i<4 && opt.decay;
+            float body=(g.life?g.height:0)+(g.shield?5:0);
+            float under=i==6 && profiles.mana?6.f:0.f;
+            if(i<4 && opt.bar && !opt.marker) {
+                under=4+5/k;
+                widths[i]=std::max(widths[i],g.width*k+28*k+10);
+            }
+            if(icons || badge) {
+                float gap=std::max(2.f,std::round(2*k));
+                float row=icons*(std::round(22*k)+gap);
+                if(badge)row+=ImGui::GetFont()->CalcTextSizeA(13*k,10000,0,"D 3000").x+10*k;
+                widths[i]=std::max(widths[i],row+16);
+                above=std::max(above,10+k*(g.offset+body+26+opt.debuffOffset));
+                below=std::max(below,8-k*(g.offset+(g.life?g.height:0)+4+opt.debuffOffset));
+            }
+            above=std::max(above,8+k*(g.offset+body));
+            below=std::max(below,6+k*(under+(g.text || opt.ids?profiles.font+3:0)-g.offset));
         }
         float height=above+below+ImGui::GetFontSize()+10;
         int last=0;
@@ -672,13 +707,21 @@ struct Overlay {
             if(tab==i || hover)dl->AddRectFilled({p.x+2,p.y+3},{end.x-2,end.y-3},
                 tab==i?IM_COL32(44,63,84,218):IM_COL32(70,80,90,120),5);
             dl->PushClipRect(p,end,true);
-            Entity e{};e.Id=100+i;e.Rarity=std::min(i,3);e.MaxHP=1000;
+            Entity e{};e.Id=100+i;e.Rarity=std::min(i,3);e.MaxHP=i<4?30000:1000;
             float phase=std::fmod(time*.18f+i*.133f,1.f);
             float fraction=1-.09f*std::floor(phase*11);
-            e.CurrentHP=int(std::round(fraction*1000));
+            e.CurrentHP=int(std::round(fraction*e.MaxHP));
             e.MaxES=100;e.CurrentES=int(85*(1-phase));
             Status sample;sample.anim.group=i;sample.anim.mana=.6f;
             sample.anim.tail=std::min(1.f,fraction+.09f*(1-std::fmod(phase*11,1.f)));
+            if(i<4)sample.decay=300+int(2700*phase);
+            if(opt.showIcons()) {
+                float left=1-phase;
+                if(i<4)sample.icons={{"withered",1+int(phase*9),5,1},{"curse_chaos_weakness",1,5*left,2},
+                                     {"contagion",1,3*left,3},{"hinder",1,2*left,4}};
+                else sample.icons={{"hinder",1,3*left,4}};
+                sample.icons.resize(counts[i]);
+            }
             paint(dl,e,sample,cx,p.y+above-g.offset*k,k,false,true);
             auto size=ImGui::CalcTextSize(names[i]);
             ImVec2 labelPos{cx-size.x*.5f+6,end.y-size.y-7};
@@ -817,6 +860,14 @@ struct Overlay {
             ImGui::SameLine();if(ImGui::Button("Cancel"))ImGui::CloseCurrentPopup();
             ImGui::EndPopup();
         }
+        if(ImGui::GetContentRegionAvail().x>380)ImGui::SameLine();
+        int display=!opt.bar?0:opt.marker?2:1;
+        ImGui::SetNextItemWidth(190);
+        if(ImGui::Combo("Decay display",&display,"Off\0Separate bar\0Life bar threshold\0")) {
+            opt.bar=display!=0;opt.marker=display==2;changed=true;
+        }
+        if(ImGui::IsItemHovered())ImGui::SetTooltip("All enemy groups. The threshold requires Life. Debuffs only hides both displays in game.");
+        if(opt.showIcons())atlas.load(ctx->D3DDevice,dir);
         bool clicked=preview();
         if(ImGui::BeginTabBar("Health bar settings")) {
             if(ImGui::BeginTabItem("Appearance",nullptr,clicked?ImGuiTabItemFlags_SetSelected:0)) {changed|=appearance();ImGui::EndTabItem();}
@@ -831,7 +882,7 @@ struct Overlay {
             ImGui::TextDisabled(opt.debuffsOnly?"Sample only    /    line marks the enemy anchor":"Sample only    /    D = raw Decay stat 27463");
             Entity example{}; example.Rarity=2;example.CurrentHP=730;example.MaxHP=1000;
             example.CurrentES=40;example.MaxES=100;
-            Status sample; sample.decay=opt.coverage?47:int(.68f*opt.rate*opt.duration);
+            Status sample; sample.decay=(opt.coverage || opt.marker)?47:int(std::min(2.0e9f,.68f*opt.rate*opt.duration));
             sample.icons={{"withered",6,5,1},{"curse_chaos_weakness",1,3.8f,2},{"contagion",1,2.1f,3},{"hinder",1,1.3f,4}};
             auto p=ImGui::GetCursorScreenPos();
             float k=barScale();
@@ -842,10 +893,10 @@ struct Overlay {
             paint(drawList,example,sample,cx,anchor,k,false);
             ImGui::Dummy({1,(78+std::abs(opt.debuffOffset))*k});
             ImGui::BeginDisabled(opt.debuffsOnly);
-            changed|=ImGui::Checkbox("Purple Soulrend bar",&opt.bar);
             if(opt.bar && !opt.debuffsOnly) {
-                changed|=ImGui::Checkbox("Estimate stored damage / remaining HP",&opt.coverage);
-                if(opt.coverage) {
+                if(opt.marker)ImGui::TextWrapped("Purple marks estimated stored damage as a fraction of maximum life. Enable Life for each group that should show it.");
+                else changed|=ImGui::Checkbox("Estimate stored damage / remaining HP",&opt.coverage);
+                if(opt.coverage || opt.marker) {
                     ImGui::TextWrapped("~ Estimated Decay bonus only. Bright purple covers current HP. Gold estimates one debuff can cover HP with no shield. Target modifiers and temporary buffs require manual calibration.");
                     if(ImGui::Button("Normal estimate")) {opt.damagePerPoint=10.5674f;changed=true;}
                     ImGui::SameLine();
