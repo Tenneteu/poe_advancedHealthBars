@@ -1,10 +1,20 @@
-# Advanced Health Bars 0.5.2
+# Advanced Health Bars 0.6.0
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
 ## Setup
 
-Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and checks the pinned ExamplePlugin SDK archive, or accepts -Sdk pointing at its POEFixer directory. It runs synthetic tests before copying the DLL. In POEFixer, open Plugins > Plugin Manager > Add from GitHub and enter https://github.com/Tenneteu/poe_advancedHealthBars. If upgrading from DecayProbe, disable the old plugin first and back up its bars.ini and captures folder. Copy them into Plugins/poe_advancedHealthBars before enabling this build. Reload the DLL or restart the host. Enable Custom enemy health bars in Advanced Health Bars. Avoid double drawing by disabling the host's own enemy bars.
+Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and checks the pinned ExamplePlugin SDK archive, or accepts -Sdk pointing at its POEFixer directory. It runs synthetic tests before copying the DLL. In POEFixer, open Plugins > Plugin Manager > Add from GitHub and enter https://github.com/Tenneteu/poe_advancedHealthBars. If upgrading from DecayProbe, disable the old plugin first and back up its bars.ini and captures folder. Copy them into Plugins/poe_advancedHealthBars before enabling this build. Reload the DLL or restart the host. Enable Show health bars in Advanced Health Bars. Avoid double drawing by disabling the host's own enemy bars.
+
+## Animated groups
+
+Click an animated preview to open Appearance for that group. Previews fit the available space and limit extreme offsets. Disabled groups stay selectable. Configure visibility, damage filtering, life, shield, frame, size, segments, offset, labels and colours per group. You can also show your own mana. The four enemy groups start enabled.
+
+Minions includes friendly monsters regardless of owner. Party uses a local list of exact character names and does not verify party membership. You uses the local player. These three groups default to off.
+
+Behaviour controls towns, hideouts, scaling, text, movement, damage trails, fades and culling markers. Smoothing defaults to off. Disable Use model height to set a fixed world height. Reset thresholds restores 30/20/10/5 percent for Normal through Unique. These are configurable visual guides. Hidden monsters filters by metadata path across area levels.
+
+Existing display preferences migrate on load. Reset all restores display defaults and clears the party and hidden lists after confirmation. Recordings remain on disk.
 
 ## Reading the bar
 
@@ -14,7 +24,7 @@ The estimate multiplies stored Decay by the selected bonus damage per point, a m
 
 ## Debuffs only
 
-Keep Custom enemy health bars enabled and select **Debuffs only** under Health bar settings and sample. The overlay displays tracked icons, stacks and optional timers. Enemies without tracked debuffs have no row. Switch the mode off to restore your previous bar settings.
+Keep Show health bars enabled and select **Debuffs only** under Debuffs & Soulrend. The overlay displays tracked icons, stacks and optional timers. Enemies without tracked debuffs have no row. Switch the mode off to restore your previous bar settings.
 
 **Debuff vertical offset** moves the icon row independently of the overall vertical offset in either mode. Positive values move up and negative values move down. The range is −120 to +180 pixels at 100% scale. Start at zero and adjust the row above the built-in bars.
 

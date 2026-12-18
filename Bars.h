@@ -1,4 +1,5 @@
 #pragma once
+#include <iomanip>
 #include <d3d11.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -100,7 +101,105 @@ struct Motion {
         sx+=vx*lead;sy+=vy*lead;
     }
 };
+inline bool eligible(const Entity&);
+inline constexpr const char* names[]={"Normal","Magic","Rare","Unique","Minions","Party","You"};
+inline constexpr int defaults[]={30,20,10,5};
+struct Style {
+    bool enabled=true, damaged=false, life=true, shield=true, frame=true;
+    int width=100,height=7,segments=1,offset=8,text=0;
+    ImU32 hp=IM_COL32(225,57,45,255),es=IM_COL32(132,208,255,255),
+          border=IM_COL32_WHITE,fg=IM_COL32(244,242,235,255);
+    bool valid() const {
+        return width>=30 && width<=300 && height>=2 && height<=32 && segments>=1 &&
+            segments<=20 && offset>=-120 && offset<=180 && text>=0 && text<=4;
+    }
+};
+inline Style preset(int i) {
+    constexpr int widths[]={60,76,100,128,48,88,104},heights[]={5,6,7,9,4,7,8};
+    constexpr ImU32 colors[]={0xff484a61,0xfffd9f72,0xff65d9fb,0xff3783f6,0xff88c276,0xff78d556,0xff5140d6};
+    Style g;
+    g.width=widths[i];g.height=heights[i];g.enabled=i<4;
+    g.text=i==2||i==3;g.border=colors[i];g.frame=i<4;
+    if(i==4 || i==5)g.hp=IM_COL32(73,186,119,255);
+    return g;
+}
+inline std::string utf8(const std::wstring& str) {
+    return winrt::to_string(winrt::hstring(str));
+}
+inline std::string species(const Entity& e) {
+    auto path=utf8(e.Path);
+    auto at=path.rfind('@');
+    if(at!=std::string::npos && path.find_first_not_of("0123456789",at+1)==std::string::npos)path.resize(at);
+    return path;
+}
+struct Profiles {
+    Style groups[7];
+    bool town=false,hideout=false,scaleResolution=true,shadow=true,smooth=false,trail=true,
+         fade=true,cull=false,autoHeight=true,mana=true;
+    int smoothing=30,font=13,height=120,threshold[4]={30,20,10,5};
+    ImU32 trailColor=IM_COL32(255,201,109,245),cullColor=IM_COL32_WHITE;
+    std::set<std::string> hidden,party;
+    Profiles(){for(int i=0;i<7;++i)groups[i]=preset(i);}
+    int classify(const Entity& e,uint32_t self) const {
+        if(!e.Id || !e.IsValid || e.IsSleeping || e.MaxHP<=0 || e.CurrentHP<=0)return -1;
+        if(e.EntityType==EntityType::Player) {
+            if(e.Id==self || e.EntitySubtype==EntitySubtype::PlayerSelf)return 6;
+            return groups[5].enabled && !party.empty() && party.contains(utf8(e.PlayerName))?5:-1;
+        }
+        if(e.EntityType!=EntityType::Monster)return -1;
+        if(e.EntityState==EntityState::MonsterFriendly)return 4;
+        if(!eligible(e) || (!hidden.empty() && hidden.contains(species(e))))return -1;
+        return std::clamp(e.Rarity,0,3);
+    }
+    void save(std::ostream& out) const {
+        out<<"\nAHB6 "<<town<<' '<<hideout<<' '<<scaleResolution<<' '<<shadow<<' '<<smooth<<' '<<trail
+           <<' '<<fade<<' '<<cull<<' '<<autoHeight<<' '<<mana<<' '<<smoothing<<' '<<font<<' '<<height
+           <<' '<<trailColor<<' '<<cullColor;
+        for(int t:threshold)out<<' '<<t;
+        for(auto& g:groups)out<<'\n'<<g.enabled<<' '<<g.damaged<<' '<<g.life<<' '<<g.shield<<' '<<g.frame
+            <<' '<<g.width<<' '<<g.height<<' '<<g.segments<<' '<<g.offset<<' '<<g.text
+            <<' '<<g.hp<<' '<<g.es<<' '<<g.border<<' '<<g.fg;
+        for(auto set:{&hidden,&party}) {
+            out<<'\n'<<set->size();
+            for(auto& str:*set)out<<' '<<std::quoted(str);
+        }
+    }
+    bool load(std::istream& in) {
+        std::string tag;
+        if(!(in>>tag) || tag!="AHB6" || !(in>>town>>hideout>>scaleResolution>>shadow>>smooth>>trail
+            >>fade>>cull>>autoHeight>>mana>>smoothing>>font>>height>>trailColor>>cullColor)
+            || smoothing<1 || smoothing>200 || font<8 || font>28 || height<0 || height>400)return false;
+        for(auto& t:threshold)if(!(in>>t)||t<0||t>100)return false;
+        for(auto& g:groups)if(!(in>>g.enabled>>g.damaged>>g.life>>g.shield>>g.frame>>g.width>>g.height
+            >>g.segments>>g.offset>>g.text>>g.hp>>g.es>>g.border>>g.fg)||!g.valid())return false;
+        for(auto set:{&hidden,&party}) {
+            int n;
+            if(!(in>>n)||n<0||n>4096)return false;
+            while(n-->0) {
+                std::string str;
+                if(!(in>>std::quoted(str)) || str.empty() || str.size()>4096)return false;
+                set->insert(str);
+            }
+        }
+        return true;
+    }
+};
+struct Animation {
+    float x=0,y=0,tail=0,alpha=0,mana=-1;
+    int group=-1;
+    bool started=false;
+    void step(const Profiles& p,float tx,float ty,float hp,float dt) {
+        float t=p.smooth && started && std::hypot(tx-x,ty-y)<160 ? 1-std::exp(-dt*1000/p.smoothing):1;
+        x+=(tx-x)*t;y+=(ty-y)*t;
+        tail=started && p.trail?std::max(hp,tail-dt*.42f):hp;
+        alpha=p.fade?std::min(1.f,alpha+dt*10):1;
+        started=true;
+    }
+};
+
 struct Status {
+    Animation anim;
+    Entity last;
     Motion motion;
     int decay=-1;
     bool tracker=false;
@@ -224,6 +323,9 @@ struct Options {
 };
 struct Overlay {
     Options opt;
+    Profiles profiles;
+    int tab=2;
+    char filter[512]{},member[128]{};
     Atlas atlas;
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
@@ -240,6 +342,7 @@ struct Overlay {
                <<' '<<opt.bar<<' '<<opt.rate<<' '<<opt.duration<<' '<<opt.calibrated
                <<' '<<opt.coverage<<' '<<opt.damagePerPoint<<' '<<opt.targetFactor<<' '<<opt.margin
                <<' '<<opt.live<<' '<<opt.predict<<' '<<opt.debuffsOnly<<' '<<opt.debuffOffset;
+            profiles.save(out);
         } else {
             Options v;
             std::ifstream in(file);
@@ -259,23 +362,24 @@ struct Overlay {
                         }
                     }
                 }
+                Profiles loaded;
+                if(loaded.load(in)) profiles=std::move(loaded);
+                else for(auto& g:profiles.groups){g.offset=opt.offset;g.damaged=opt.damaged;}
             }
         }
     }
-    static void label(ImDrawList* dl,float x,float y,float size,ImU32 color,const char* text) {
+    void label(ImDrawList* dl,float x,float y,float size,ImU32 color,const char* text) {
         auto font=ImGui::GetFont();
         float half=font->CalcTextSizeA(size,10000,0,text).x*.5f;
         x=std::round(x-half); y=std::round(y-size*.5f);
-        dl->AddText(font,size,{x+1,y+1},0xff000000,text);
+        if(profiles.shadow)dl->AddText(font,size,{x+1,y+1},0xff000000,text);
         dl->AddText(font,size,{x,y},color,text);
     }
     void paint(ImDrawList* dl,const Entity& e,const Status& s,float x,float y,float k,bool selected) {
-        constexpr float widths[]={60,76,100,128},heights[]={5,6,7,9};
-        constexpr ImU32 frames[]={IM_COL32(97,74,72,255),IM_COL32(114,159,253,255),
-            IM_COL32(251,218,101,255),IM_COL32(246,131,55,255)};
+        int r=s.anim.group>=0?s.anim.group:std::clamp(e.Rarity,0,3);
+        auto& g=profiles.groups[r];
         constexpr ImU32 ink=IM_COL32(8,7,13,249),lavender=IM_COL32(224,175,255,255);
-        int r=std::clamp(e.Rarity,0,3);
-        float w=std::round(widths[r]*k),h=std::max(3.f,std::round(heights[r]*k));
+        float w=std::max(4.f,std::round(g.width*k)),h=std::max(2.f,std::round(g.height*k));
         float l=std::round(x-w/2),right=l+w,top=std::round(y)-h;
         char text[96];
         if(opt.debuffsOnly) {
@@ -283,19 +387,38 @@ struct Overlay {
             top=std::round(y);
         } else {
             float life=std::clamp(float(e.CurrentHP)/std::max(1,e.MaxHP),0.f,1.f);
-            float edge=l+std::max(1.f,std::round(w*life));
-            dl->AddRectFilled({l-2,top-2},{right+2,top+h+2},ink);
-            dl->AddRectFilled({l,top},{right,top+h},IM_COL32(44,23,31,255));
-            ImU32 bright=IM_COL32(250,91,72,255),dark=IM_COL32(166,28,34,255);
-            dl->AddRectFilledMultiColor({l,top},{edge,top+h},bright,bright,dark,dark);
-            dl->AddRect({l-1,top-1},{right+1,top+h+1},selected?IM_COL32_WHITE:frames[r]);
-            if(e.MaxES>0 && e.CurrentES>0) {
+            if(g.life) {
+                float edge=l+std::max(1.f,std::round(w*life));
+                dl->AddRectFilled({l-2,top-2},{right+2,top+h+2},ink);
+                dl->AddRectFilled({l,top},{right,top+h},IM_COL32(44,23,31,255));
+                if(profiles.trail && s.anim.tail>life)
+                    dl->AddRectFilled({l,top},{l+w*s.anim.tail,top+h},profiles.trailColor);
+                auto shade=ImGui::ColorConvertU32ToFloat4(g.hp);
+                shade.x*=.63f;shade.y*=.63f;shade.z*=.63f;
+                auto dark=ImGui::ColorConvertFloat4ToU32(shade);
+                dl->AddRectFilledMultiColor({l,top},{edge,top+h},g.hp,g.hp,dark,dark);
+                for(int i=1;i<g.segments;++i) {
+                    float xx=std::round(l+w*i/g.segments);
+                    dl->AddLine({xx,top},{xx,top+h},IM_COL32(0,0,0,150));
+                }
+                if(profiles.cull && r<4 && profiles.threshold[r]>0) {
+                    float xx=l+w*profiles.threshold[r]*.01f;
+                    dl->AddLine({xx,top-1},{xx,top+h+1},profiles.cullColor,std::max(1.f,k));
+                }
+                if(g.frame || selected)dl->AddRect({l-1,top-1},{right+1,top+h+1},selected?IM_COL32_WHITE:g.border);
+            } else top=y;
+            if(g.shield && e.MaxES>0 && e.CurrentES>0) {
                 float end=l+w*std::clamp(float(e.CurrentES)/e.MaxES,0.f,1.f);
                 dl->AddRectFilled({l-1,top-6*k},{right+1,top-1},ink);
-                dl->AddRectFilled({l,top-5*k},{end,top-2*k},IM_COL32(91,204,255,255));
+                dl->AddRectFilled({l,top-5*k},{end,top-2*k},g.es);
                 top-=5*k;
             }
-            if(opt.bar && (s.decay>=0 || s.tracker)) {
+            if(r==6 && profiles.mana && s.anim.mana>=0) {
+                dl->AddRectFilled({l-1,y+1},{right+1,y+6*k},ink);
+                dl->AddRectFilled({l,y+2*k},{l+w*s.anim.mana,y+5*k},IM_COL32(58,126,244,255));
+                y+=6*k;
+            }
+            if(r<4 && opt.bar && (s.decay>=0 || s.tracker)) {
                 float t=std::round(y)+3, depth=std::max(3.f,std::round(4*k));
                 dl->AddRectFilled({l-1,t-1},{right+1,t+depth+1},ink);
                 dl->AddRectFilled({l,t},{right,t+depth},IM_COL32(45,24,64,255));
@@ -313,11 +436,14 @@ struct Overlay {
                     label(dl,right+6*k,t+depth/2,13*k,lavender,s.decay<0?"?":"~");
                 y=t+depth+1;
             }
-            if(opt.ids || selected || r>=2) {
+            if(opt.ids || selected || g.text) {
                 std::string tag;
                 if(opt.ids || selected) tag="#"+std::to_string(e.Id)+"  ";
-                if(r>=2) tag+=std::to_string(int(std::ceil(life*100)))+"%";
-                label(dl,x,y+8*k,12*k,IM_COL32_WHITE,tag.c_str());
+                if(g.text==1 || g.text==4)tag+=std::to_string(int(std::ceil(life*100)))+"%";
+                if(g.text==4)tag+="  ";
+                if(g.text>=2)tag+=std::to_string(e.CurrentHP);
+                if(g.text==3)tag+=" / "+std::to_string(e.MaxHP);
+                label(dl,x,y+(profiles.font*.5f+3)*k,profiles.font*k,g.fg,tag.c_str());
             }
         }
         float icon=std::round(22*k),gap=std::max(2.f,std::round(2*k));
@@ -360,26 +486,44 @@ struct Overlay {
             dl->AddRect({left,up},{left+icon,bottom},b.rank==0?lavender:IM_COL32(169,146,115,245));
         }
     }
+    void faded(ImDrawList* dl,const Entity& e,const Status& s,float k,bool selected) {
+        auto vp=ImGui::GetMainViewport();
+        int start=dl->VtxBuffer.Size;
+        paint(dl,e,s,vp->Pos.x+s.anim.x,vp->Pos.y+s.anim.y,k,selected);
+        if(s.anim.alpha<1)for(int i=start;i<dl->VtxBuffer.Size;++i) {
+            auto& c=dl->VtxBuffer[i].col;
+            c=(c&0xffffffu)|(ImU32((c>>24)*s.anim.alpha)<<24);
+        }
+    }
+    float modelHeight(const Entity& e) const {
+        if(!profiles.autoHeight)return float(profiles.height);
+        return std::isfinite(e.ModelBoundsZ)?std::min(400.f,std::abs(e.ModelBoundsZ)):0.f;
+    }
     void draw(const Context* ctx,const fs::path& dir,uint32_t selected) {
         visible=overlaps=0;
-        if(!opt.enabled || !ctx->Game.IsInGame() || ctx->Game.IsTownOrHideout()) { clear(); return; }
+        if(!opt.enabled || !ctx->Game.IsInGame()) { clear(); return; }
         if(opt.showIcons()) atlas.load(ctx->D3DDevice,dir);
-        auto snap=ctx->Game.GetSnapshot(EntityType::Monster);
-        if(snap.IsTown || snap.IsHideout){clear();return;}
+        bool players=profiles.groups[5].enabled && !profiles.party.empty();
+        auto snap=players?ctx->Game.GetSnapshot():ctx->Game.GetSnapshot(EntityType::Monster);
+        if((snap.IsTown && !profiles.town) || (snap.IsHideout && !profiles.hideout)){clear();return;}
+        if(profiles.groups[6].enabled && snap.Player.Id)snap.Entities.push_back(snap.Player);
+        float dt=std::clamp(ImGui::GetIO().DeltaTime,.001f,.25f);
         if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
         auto now=Clock::now();
         ++frame;
         auto viewport=ImGui::GetMainViewport();
-        float k=opt.scale*.01f*std::clamp(viewport->Size.y/1080.f,.85f,1.6f);
-        struct Item { const Entity* e; float x,y; };
+        float k=opt.scale*.01f*(profiles.scaleResolution?std::clamp(viewport->Size.y/1080.f,.85f,1.6f):1.f);
+        struct Item { const Entity* e; float x,y; int group; };
         std::vector<Item> list;
         std::map<decltype(groupKey(snap.Player)),size_t> groups;
         std::unordered_set<uint32_t> ids;
         for(auto& e:snap.Entities) {
-            if(!eligible(e) || !positioned(e) || !ids.insert(e.Id).second)continue;
-            if(opt.damaged && e.CurrentHP>=e.MaxHP && e.Id!=selected) continue;
+            int group=profiles.classify(e,snap.Player.Id);
+            if(group<0 || !profiles.groups[group].enabled || !positioned(e) || !ids.insert(e.Id).second)continue;
+            auto& style=profiles.groups[group];
+            if(style.damaged && e.CurrentHP>=e.MaxHP && e.Id!=selected) continue;
             float x=0,y=0;
-            float height=std::isfinite(e.ModelBoundsZ)?std::min(400.f,std::abs(e.ModelBoundsZ)):0.f;
+            float height=modelHeight(e);
             if(!ctx->Render.WorldToScreen(e.WorldX,e.WorldY,e.WorldZ+height,x,y) ||
                 !std::isfinite(x) || !std::isfinite(y) ||
                 x<0 || y<0 || x>viewport->Size.x || y>viewport->Size.y) continue;
@@ -390,8 +534,8 @@ struct Overlay {
                 hint.deadline=now+100ms;
             }
             if(hint.flags.Valid && hint.flags.HiddenFromPlayer) continue;
-            Item item{&e,x,y-opt.offset*k};
-            if(opt.merge) {
+            Item item{&e,x,y,group};
+            if(opt.merge && group<4) {
                 auto [it,first]=groups.try_emplace(groupKey(e),list.size());
                 if(!first) {
                     ++overlaps;
@@ -411,15 +555,21 @@ struct Overlay {
             if(opt.live && e.Components.Render) {
                 auto r=ctx->Components.ReadRender(e.Components.Render);
                 float x,y;
-                float height=std::isfinite(e.ModelBoundsZ)?std::min(400.f,std::abs(e.ModelBoundsZ)):0.f;
+                float height=modelHeight(e);
                 if(r.Valid && std::isfinite(r.WorldX) && std::isfinite(r.WorldY) && std::isfinite(r.WorldZ) &&
                    ctx->Render.WorldToScreen(r.WorldX,r.WorldY,r.WorldZ+height,x,y) &&
-                   std::isfinite(x) && std::isfinite(y) && std::hypot(x-item.x,y-opt.offset*k-item.y)<300*k) {
-                    item.x=x; item.y=y-opt.offset*k;
+                   std::isfinite(x) && std::isfinite(y) && std::hypot(x-item.x,y-item.y)<300*k) {
+                    item.x=x; item.y=y;
                 }
             }
             if(opt.predict)state.motion.update(item.x,item.y,now);
             else state.motion={};
+            auto& anim=state.anim;
+            anim.group=item.group;
+            anim.mana=item.group==6 && snap.Vitals.MaxMP>0?
+                std::clamp(float(snap.Vitals.CurrentMP)/snap.Vitals.MaxMP,0.f,1.f):-1.f;
+            anim.step(profiles,item.x,item.y-profiles.groups[item.group].offset*k,
+                      std::clamp(float(e.CurrentHP)/e.MaxHP,0.f,1.f),dt);
         }
         std::sort(list.begin(),list.end(),[&](const Item& a,const Item& b){
             auto aa=cache.at(a.e->Id).sampled,bb=cache.at(b.e->Id).sampled;
@@ -441,22 +591,210 @@ struct Overlay {
                 s.icons.clear(); s.tracker=false; s.decay=-1;
                 if(opt.showIcons() || opt.needDecay()) {
                     if(comp.Buffs)aggregate(s,ctx->Components.EnumerateBuffs(comp.Buffs),atlas);
-                    if(opt.needDecay() && comp.Stats && (s.tracker || e.Id==selected || !comp.Buffs))
+                    if(item.group<4 && opt.needDecay() && comp.Stats && (s.tracker || e.Id==selected || !comp.Buffs))
                         for(auto& st:ctx->Components.EnumerateStats(comp.Stats))
                             if(st.Key==decayKey && st.Source==StatSource::Items) s.decay=st.Value;
                 }
             }
             if(opt.debuffsOnly && s.icons.empty())continue;
-            paint(dl,e,s,viewport->Pos.x+item.x,viewport->Pos.y+item.y,k,e.Id==selected);
+            if(profiles.fade) {
+                auto& last=s.last;
+                last.Id=e.Id;last.Rarity=e.Rarity;last.CurrentHP=e.CurrentHP;last.MaxHP=e.MaxHP;
+                last.CurrentES=e.CurrentES;last.MaxES=e.MaxES;
+            }
+            faded(dl,e,s,k,e.Id==selected);
             ++visible;
         }
-        std::erase_if(cache,[&](auto& pair){return pair.second.seen!=frame;});
+        for(auto it=cache.begin();it!=cache.end();) {
+            auto& s=it->second;
+            if(s.seen==frame){++it;continue;}
+            if(profiles.fade && s.last.Id && (s.anim.alpha-=dt*8)>0) {
+                faded(dl,s.last,s,k,false);++it;
+            } else it=cache.erase(it);
+        }
+    }
+    static bool colour(const char* title,ImU32& value) {
+        auto v=ImGui::ColorConvertU32ToFloat4(value);
+        if(!ImGui::ColorEdit3(title,&v.x,ImGuiColorEditFlags_NoInputs))return false;
+        value=ImGui::ColorConvertFloat4ToU32(v);return true;
+    }
+    bool preview(const Context* ctx,const fs::path& dir) {
+        bool clicked=false;
+        if(opt.showIcons())atlas.load(ctx->D3DDevice,dir);
+        auto dl=ImGui::GetWindowDrawList();
+        float avail=ImGui::GetContentRegionAvail().x;
+        int columns=avail>=700?7:avail>=400?4:avail>=220?2:1;
+        float width=std::max(70.f,(avail-(columns-1)*4)/columns);
+        float time=float(ImGui::GetTime());
+        ImGui::TextColored({.40f,.87f,.62f,1},"Preview");
+        ImGui::SameLine();ImGui::TextDisabled("Select a group to edit it");
+        for(int i=0;i<7;++i) {
+            if(i%columns)ImGui::SameLine(0,4);
+            ImGui::PushID(i);
+            auto& g=profiles.groups[i];
+            auto p=ImGui::GetCursorScreenPos();
+            float cx=p.x+width*.5f;
+            if(ImGui::InvisibleButton("group",{width,100})){tab=i;clicked=true;}
+            bool hover=ImGui::IsItemHovered();
+            if(hover)ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+            ImVec2 end{p.x+width,p.y+100};
+            dl->AddRectFilled(p,end,tab==i?IM_COL32(44,63,84,255):hover?IM_COL32(41,49,60,255):IM_COL32(23,29,36,255),5);
+            dl->PushClipRect(p,end,true);
+            Entity e{};e.Id=100+i;e.Rarity=std::min(i,3);e.MaxHP=1000;
+            float phase=std::fmod(time*.18f+i*.133f,1.f);
+            float fraction=1-.09f*std::floor(phase*11);
+            e.CurrentHP=int(std::round(fraction*1000));
+            e.MaxES=100;e.CurrentES=int(85*(1-phase));
+            Status sample;sample.anim.group=i;sample.anim.mana=.6f;
+            sample.anim.tail=std::min(1.f,fraction+.09f*(1-std::fmod(phase*11,1.f)));
+            if(opt.debuffsOnly)sample.icons={{"withered",1+int(phase*9),5,1},{"curse_chaos_weakness",1,5*(1-phase),2}};
+            float k=std::min({opt.scale*.01f,(width-12)/g.width,40.f/(g.height+9),1.45f});
+            float cy=p.y+40-std::clamp((g.offset-8)*k,-9.f,9.f);
+            if(opt.debuffsOnly)cy-=std::clamp(opt.debuffOffset*k,-14.f,12.f);
+            paint(dl,e,sample,cx,cy,k,false);
+            auto tint=g.enabled?g.border:IM_COL32(110,117,129,255);
+            if(!g.enabled)dl->AddRectFilled(p,{end.x,p.y+70},IM_COL32(19,24,32,118));
+            label(dl,cx,p.y+82,13,tab==i?IM_COL32_WHITE:IM_COL32(180,193,205,255),names[i]);
+            dl->AddRectFilled({p.x+6,p.y+96},{end.x-6,p.y+99},tab==i?IM_COL32(91,172,255,255):tint,2);
+            dl->PopClipRect();
+            if(hover)ImGui::SetTooltip("%s  /  %s  /  %d x %d",names[i],g.enabled?"On":"Off",g.width,g.height);
+            ImGui::PopID();
+        }
+        return clicked;
+    }
+    bool appearance() {
+        auto& g=profiles.groups[tab];
+        bool changed=false;
+        ImGui::PushID(tab);
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(g.border),"%s",names[tab]);
+        ImGui::SameLine();changed|=ImGui::Checkbox("Show this group",&g.enabled);
+        ImGui::SameLine();
+        if(ImGui::Button("Reset group")){g=preset(tab);changed=true;}
+        if(tab==4)ImGui::TextWrapped("Includes friendly monsters. The SDK does not identify their owner.");
+        if(tab==5) {
+            ImGui::TextWrapped("Only listed character names are shown. Party membership is not available from the SDK.");
+            ImGui::SetNextItemWidth(-110);
+            ImGui::InputText("##member",member,sizeof(member));ImGui::SameLine();
+            if(ImGui::Button("Add name") && member[0]){profiles.party.insert(member);member[0]=0;changed=true;}
+            changed|=removeRows(profiles.party);
+        }
+        if(opt.debuffsOnly)ImGui::TextDisabled("Bar styles become visible when Debuffs only is off.");
+        if(ImGui::BeginTable("appearance",2,ImGuiTableFlags_SizingStretchSame)) {
+            ImGui::TableNextColumn();ImGui::SeparatorText("Bars");
+            changed|=ImGui::Checkbox("Only when damaged",&g.damaged);
+            changed|=ImGui::Checkbox("Life",&g.life);
+            changed|=ImGui::Checkbox("Energy shield",&g.shield);
+            changed|=ImGui::Checkbox("Rarity frame",&g.frame);
+            if(tab==6)changed|=ImGui::Checkbox("Mana",&profiles.mana);
+            changed|=slider("Width",g.width,30,300);
+            changed|=slider("Height",g.height,2,32);
+            changed|=slider("Segments",g.segments,1,20,"%d");
+            changed|=slider("Vertical offset",g.offset,-120,180);
+            ImGui::TableNextColumn();ImGui::SeparatorText("Text and colours");
+            changed|=ImGui::Combo("Text",&g.text,"None\0Percent\0Life\0Life / Max\0Percent + life\0");
+            changed|=colour("Life colour",g.hp);
+            changed|=colour("Energy shield colour",g.es);
+            changed|=colour("Frame colour",g.border);
+            changed|=colour("Text colour",g.fg);
+            ImGui::EndTable();
+        }
+        ImGui::PopID();return changed;
+    }
+    static bool slider(const char* name,int& n,int a,int b,const char* fmt="%d px") {
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x*.51f);
+        return ImGui::SliderInt(name,&n,a,b,fmt,ImGuiSliderFlags_AlwaysClamp);
+    }
+    static bool removeRows(std::set<std::string>& values) {
+        bool changed=false;
+        for(auto it=values.begin();it!=values.end();) {
+            ImGui::PushID(it->c_str());
+            bool remove=ImGui::SmallButton("Remove");
+            ImGui::SameLine();ImGui::TextWrapped("%s",it->c_str());
+            ImGui::PopID();
+            if(remove){it=values.erase(it);changed=true;}else ++it;
+        }
+        return changed;
+    }
+    bool behaviour() {
+        bool changed=false;auto& p=profiles;
+        if(ImGui::BeginTable("behaviour",2,ImGuiTableFlags_SizingStretchSame)) {
+            ImGui::TableNextColumn();ImGui::SeparatorText("Where to show");
+            changed|=ImGui::Checkbox("In towns",&p.town);
+            changed|=ImGui::Checkbox("In hideouts",&p.hideout);
+            ImGui::SeparatorText("Motion");
+            changed|=ImGui::Checkbox("Smooth movement",&p.smooth);
+            changed|=slider("Smoothing",p.smoothing,1,200,"%d ms");
+            changed|=ImGui::Checkbox("Damage trail",&p.trail);
+            changed|=colour("Trail colour",p.trailColor);
+            changed|=ImGui::Checkbox("Fade in and out",&p.fade);
+            changed|=ImGui::Checkbox("Merge duplicate health bars",&opt.merge);
+            changed|=ImGui::Checkbox("Refresh render positions each frame",&opt.live);
+            changed|=ImGui::Checkbox("Predict motion between updates",&opt.predict);
+            ImGui::TableNextColumn();ImGui::SeparatorText("Size and text");
+            changed|=slider("Bar scale",opt.scale,65,200,"%d%%");
+            changed|=ImGui::Checkbox("Scale with game resolution",&p.scaleResolution);
+            changed|=slider("Text size",p.font,8,28);
+            changed|=ImGui::Checkbox("Text shadow",&p.shadow);
+            changed|=ImGui::Checkbox("Use model height",&p.autoHeight);
+            ImGui::BeginDisabled(p.autoHeight);
+            changed|=slider("Height above model",p.height,0,400,"%d");
+            ImGui::EndDisabled();
+            ImGui::SeparatorText("Culling Strike");
+            changed|=ImGui::Checkbox("Show culling threshold",&p.cull);
+            for(int i=0;i<4;++i)changed|=slider(names[i],p.threshold[i],0,100,"%d%%");
+            changed|=colour("Cull colour",p.cullColor);ImGui::SameLine();
+            if(ImGui::Button("Reset thresholds")){std::copy_n(defaults,4,p.threshold);changed=true;}
+            ImGui::EndTable();
+        }
+        return changed;
+    }
+    bool exclusions(const Context* ctx) {
+        bool changed=false;
+        ImGui::TextWrapped("Hide a monster type across levels. Choose a nearby type or enter an exact metadata path.");
+        ImGui::SetNextItemWidth(-110);
+        ImGui::InputTextWithHint("##path","Metadata/Monsters/...",filter,sizeof(filter));
+        ImGui::SameLine();
+        if(ImGui::Button("Hide path") && filter[0]) {
+            Entity entry{};entry.Path=winrt::to_hstring(filter).c_str();
+            auto key=species(entry);
+            if(!key.empty())profiles.hidden.insert(key);
+            filter[0]=0;changed=true;
+        }
+        if(ImGui::BeginCombo("Nearby monsters","Select a type to hide")) {
+            std::set<std::string> paths;
+            if(ctx->Game.IsInGame())for(auto& e:ctx->Game.GetSnapshot(EntityType::Monster).Entities)
+                if(eligible(e) && !e.Path.empty())paths.insert(species(e));
+            for(auto& path:paths)if(!path.empty() && ImGui::Selectable(path.c_str())) {
+                profiles.hidden.insert(path);changed=true;
+            }
+            if(paths.empty())ImGui::TextDisabled("No monsters nearby");
+            ImGui::EndCombo();
+        }
+        ImGui::Separator();
+        return removeRows(profiles.hidden)||changed;
     }
     void menu(const Context* ctx,const fs::path& dir) {
-        bool changed=ImGui::Checkbox("Custom enemy health bars",&opt.enabled);
+        bool changed=ImGui::Checkbox("Show health bars",&opt.enabled);
+        ImGui::SameLine();ImGui::TextDisabled("%u drawn   %u overlapping",visible,overlaps);
         ImGui::SameLine();
-        ImGui::TextDisabled("%u drawn   %u overlapping",visible,overlaps);
-        if(ImGui::CollapsingHeader("Health bar settings and sample",ImGuiTreeNodeFlags_DefaultOpen)) {
+        if(ImGui::Button("Reset all"))ImGui::OpenPopup("Reset display settings?");
+        if(ImGui::BeginPopup("Reset display settings?")) {
+            ImGui::TextWrapped("Restore defaults for all groups, lists, and display options?");
+            if(ImGui::Button("Restore defaults")) {
+                bool active=opt.enabled;
+                opt=Options{};opt.enabled=active;profiles=Profiles{};changed=true;
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();if(ImGui::Button("Cancel"))ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        bool clicked=preview(ctx,dir);
+        if(ImGui::BeginTabBar("Health bar settings")) {
+            if(ImGui::BeginTabItem("Appearance",nullptr,clicked?ImGuiTabItemFlags_SetSelected:0)) {changed|=appearance();ImGui::EndTabItem();}
+            if(ImGui::BeginTabItem("Behaviour")) {changed|=behaviour();ImGui::EndTabItem();}
+            char title[80];snprintf(title,sizeof(title),"Hidden monsters (%zu)###hidden",profiles.hidden.size());
+            if(ImGui::BeginTabItem(title)){changed|=exclusions(ctx);ImGui::EndTabItem();}
+            if(ImGui::BeginTabItem("Debuffs & Soulrend")) {
             changed|=ImGui::Checkbox("Debuffs only",&opt.debuffsOnly);
             changed|=ImGui::SliderInt("Debuff vertical offset",&opt.debuffOffset,-120,180,"%d px",ImGuiSliderFlags_AlwaysClamp);
             ImGui::TextDisabled("Positive moves icons up. Negative moves them down.");
@@ -511,13 +849,10 @@ struct Overlay {
                 changed|=ImGui::Checkbox("Show entity IDs",&opt.ids);
             }
             changed|=ImGui::Checkbox("Timers",&opt.timers);
-            changed|=ImGui::Checkbox("Merge duplicate health bars",&opt.merge);
-            changed|=ImGui::Checkbox("Refresh render positions each frame",&opt.live);
-            changed|=ImGui::Checkbox("Predict motion between updates",&opt.predict);
-            changed|=ImGui::Checkbox("Damaged only",&opt.damaged);
-            changed|=ImGui::SliderInt("Scale",&opt.scale,65,200,"%d%%",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderInt("Vertical offset",&opt.offset,-120,180,"%d px",ImGuiSliderFlags_AlwaysClamp);
-            changed|=ImGui::SliderInt("Max icons",&opt.limit,1,8,"%d",ImGuiSliderFlags_AlwaysClamp);
+            changed|=slider("Max icons",opt.limit,1,8,"%d");
+            ImGui::EndTabItem();
+            }
+            ImGui::EndTabBar();
         }
         if(changed)settings(dir,true);
         ImGui::Separator();

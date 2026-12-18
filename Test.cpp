@@ -5,6 +5,27 @@ static int value=10, areaId=4, watched=0, exists=1;
 #pragma comment(lib,"d3d11.lib")
 int main(int argc,char** argv) {
     HostAbi host{};
+    {
+        bars::Profiles p;
+        p.groups[2].width=147;p.groups[1].segments=6;p.groups[6].enabled=true;
+        p.party.insert("Party member");p.groups[5].enabled=true;
+        p.hidden.insert("Metadata/Monsters/Test");p.cull=true;p.smooth=true;
+        std::stringstream buf;p.save(buf);
+        bars::Profiles q;CHECK(q.load(buf));
+        CHECK(q.groups[2].width==147 && q.groups[1].segments==6 && q.cull && q.smooth);
+        Entity e{};e.Id=9;e.IsValid=true;e.CurrentHP=e.MaxHP=100;
+        e.EntityType=EntityType::Player;e.PlayerName=L"Party member";
+        CHECK(q.classify(e,9)==6 && q.classify(e,10)==5);
+        e.PlayerName=L"Other";CHECK(q.classify(e,10)==-1);
+        e.EntityType=EntityType::Monster;e.Path=L"Metadata/Monsters/Test@64";
+        CHECK(q.classify(e,10)==-1);
+        e.Path=L"Metadata/Monsters/Other";e.Rarity=3;
+        CHECK(q.classify(e,10)==3);
+        e.EntityState=EntityState::MonsterFriendly;CHECK(q.classify(e,10)==4);
+        bars::Animation a;a.step(q,100,100,1,.016f);a.step(q,120,100,.5f,.016f);
+        CHECK(a.x>100 && a.x<120 && a.tail>.5f && a.alpha>0 && a.alpha<1);
+        std::cout<<"PASS - group settings, party, hidden types, smoothing, trail and fade\n";
+    }
     bars::Motion m;
     auto sample=[&](int ms,float x){
         float y=100;
@@ -188,6 +209,18 @@ int main(int argc,char** argv) {
     ImGui::Begin("Settings");b.DrawSettings();ImGui::End();
     ImGui::Render();CHECK(ImGui::GetDrawData()->TotalVtxCount>0);
     std::cout<<"PASS - ImGui, overlap grouping, separate IDs and filtering\n";
+    for(int i=0;i<7;++i) {
+        for(int pass=0;pass<3;++pass) {
+            io.AddMousePosEvent(90.f+165.f*i,96);
+            if(pass)io.AddMouseButtonEvent(0,pass==1);
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0,0});ImGui::SetNextWindowSize({1180,800});
+            ImGui::Begin("Groups",nullptr,ImGuiWindowFlags_NoTitleBar);
+            b.DrawSettings();ImGui::End();ImGui::Render();
+        }
+        CHECK(b.overlay.tab==i);
+    }
+    std::cout<<"PASS - ImGui clicks select all seven animated previews\n";
     if(argc>1) {
         auto& atlas=b.overlay.atlas;
         // POEFixer may reorder cells when it updates the local icon catalog.
