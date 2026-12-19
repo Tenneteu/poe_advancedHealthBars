@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.6.7
+# Advanced Health Bars 0.6.8
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -8,13 +8,19 @@ Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and
 
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.6.7`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.6.8`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+
+## Panels
+
+In **Panels**, choose which windows hide all bars, debuffs and Decay. Ritual Favours, personal and guild stash, NPC vendor, standalone inventory, passive tree and Atlas are enabled by default. When a shop or stash opens the backpack, its own setting takes priority. Detection depends on the panel data POEFixer provides and polls at 150 ms intervals except for the passive tree, which uses the current snapshot.
+
+DPS stays visible and keeps tracking behind panels. When POEFixer reports a game pause, the meter freezes its damage history, display interval and idle timer until play resumes.
 
 ## DPS and debuff layout
 
 In **Debuffs & Soulrend**, set icon size (12–48 px) and spacing (0–20 px) for both the overlay and previews. The defaults are 22 and 2 at 100% scale.
 
-**DPS** shows average observed enemy life and energy shield loss per second in compact units such as 23.45K or 3.21M. Set **Averaging window** from 1 to 10 seconds (default 1). The meter divides damage by the full selected window, including idle time. Changing the slider uses available history immediately. **Display interval** controls how often the number refreshes, from 0.1 to 1.0 seconds (default 0.2). Tracking continues every overlay frame. Set **Idle delay** from 1 to 10 seconds (default 5). After that long without damage, the meter shows the DPS at the last damage event in red until damage resumes. The number starts above the right-hand skill bar. Adjust the centre with **From right** and **From bottom** in units scaled from 1440p. Turn off **Show DPS** to clear history and skip tracking and drawing entirely. The main overlay must be enabled.
+**DPS** shows average observed enemy life and energy shield loss per second in compact units such as 23.45K or 3.21M. Set **Averaging window** from 1 to 10 seconds (default 1). The meter divides damage by the full selected window, including idle time. Changing the slider uses available history immediately. **Display interval** controls how often the number refreshes, from 0.1 to 1.0 seconds (default 0.2). Tracking continues every unpaused overlay frame. Set **Idle delay** from 1 to 10 seconds (default 5). After that long without damage, the meter shows the DPS at the last damage event in red until damage resumes. The number starts above the right-hand skill bar. Adjust the centre with **From right** and **From bottom** in units scaled from 1440p. Turn off **Show DPS** to clear history and skip tracking and drawing entirely. The main overlay must be enabled.
 
 The meter uses the health bar duplicate rules independently of visual merging and group visibility. A monster leaving the snapshot does not count as a kill. Losses between samples, regeneration, shield modifiers and other damage sources can affect this estimate. The SDK provides no per-hit attribution here.
 

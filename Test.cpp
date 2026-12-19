@@ -15,6 +15,21 @@ int main(int argc,char** argv) {
             e.Components.Life=i<5?1:2;e.Components.Render=i<5?10:20;
         }
         auto t=Clock::now();
+        {
+            bars::DamageMeter m;
+            auto sample=[&](auto offset,bool pause){m.sample(enemies,t+offset,pause,1,2,1);};
+            sample(0ms,false);
+            enemies.back().CurrentHP-=100;
+            sample(100ms,false);
+            sample(150ms,true);sample(29s,true);
+            CHECK(m.paused && m.display=="100" && !m.idle);
+            sample(30150ms,false);
+            CHECK(!m.paused && m.last==t+150ms && m.dps(1)==100 && m.refreshAt==t+300ms);
+            sample(31099ms,false);CHECK(!m.idle);
+            sample(31100ms,false);CHECK(m.idle && m.display=="100" && !m.dps(1));
+            sample(32s,true);m.clear();CHECK(!m.paused && m.pausedTime==Clock::duration{});
+            enemies.back().CurrentHP+=100;
+        }
         meter.update(enemies,t);CHECK(meter.dps(1)==0 && meter.previous.groups.size()==2);
         for(auto& e:enemies){e.CurrentHP-=1000;e.CurrentES=0;}
         meter.update(enemies,t+100ms);CHECK(meter.dps(1)==2200);
@@ -165,8 +180,37 @@ int main(int argc,char** argv) {
     CHECK(meter.span==0);
     std::cout<<"PASS - bar fill and calibration, gain, depletion and refresh guards\n";
     host.version=PLUGIN_SDK_VERSION; host.size_bytes=sizeof(host);
+    {
+        static int panel=0;
+        HostAbi mock=host;
+        mock.inventory.get=[](int id,InventoryAbi* inv){
+            if(panel!=id)return 0;
+            inv->grid_valid=1;inv->total_boxes_x=10;inv->total_boxes_y=8;return 1;
+        };
+        mock.inventory.enumerate=[](PsdkInventoryVisitorFn cb,void* data){
+            InventoryAbi inv{};inv.grid_valid=1;inv.total_boxes_x=12;inv.total_boxes_y=5;
+            cb(&inv,data);
+        };
+        mock.enumerate_stash_tabs=[](int domain,PsdkStashTabVisitorFn,void*,StashTabAbi*){
+            return panel==2 && domain==PSDK_STASH_DOMAIN_GUILD?0:-1;
+        };
+        mock.atlas.get_panel=[]()->uintptr_t{return 123;};
+        mock.ui.is_visible=[](uintptr_t addr){return int(panel==3 && addr==123);};
+        PluginSDK::Context ctx{};
+        ctx.Inventory.Init(&mock.inventory,&mock);ctx.Game.Init(&mock.game,&mock);
+        ctx.Atlas.Init(&mock.atlas,&mock);ctx.Ui.Init(&mock.ui,&mock);
+        bars::PanelOptions p;
+        auto hidden=[&]{return bars::PanelFilter::check(&ctx,p);};
+        CHECK(hidden());p.inventory=false;CHECK(!hidden());p.inventory=true;
+        panel=2;CHECK(hidden());p.stash=false;CHECK(!hidden());
+        panel=PSDK_INVENTORY_ID_RITUAL_SHOP;CHECK(hidden());p.ritual=false;CHECK(!hidden());
+        panel=PSDK_INVENTORY_ID_NPC_SHOP;CHECK(hidden());p.vendor=false;CHECK(!hidden());
+        p.inventory=false;panel=3;CHECK(hidden());p.atlas=false;CHECK(!hidden());
+        std::cout<<"PASS - panel toggles and backpack precedence\n";
+    }
     host.game.is_in_game=[](){return 1;};
-    host.game.get_snapshot=[](SnapshotAbi* a){a->area_change_counter=areaId; a->player_components.actor=1;};
+    static bool treeOpen=false,gamePaused=false;
+    host.game.get_snapshot=[](SnapshotAbi* a){a->is_skill_tree_visible=treeOpen;a->is_paused=gamePaused;a->area_change_counter=areaId; a->player_components.actor=1;};
     host.entities.get_player=[](EntityInfoAbi*,ComponentAddressesAbi* c){c->actor=1;};
     host.entities.watch=[](uint32_t){++watched;};
     host.entities.unwatch=[](uint32_t){--watched;};
@@ -328,9 +372,11 @@ int main(int argc,char** argv) {
         auto tmp=std::filesystem::temp_directory_path()/("AHB-settings-"+std::to_string(GetCurrentProcessId()));
         CHECK(std::filesystem::create_directory(tmp));
         test.opt.bar=true;test.opt.marker=true;test.opt.autoReserve=false;test.opt.reservedPct=66.25f;
+        test.opt.panels={false,true,false,true,false,true};
         test.opt.iconSize=36;test.opt.iconGap=0;test.opt.showDps=false;test.opt.right=400;test.opt.dpsSeconds=7;test.opt.dpsTenths=9;test.opt.dpsIdleSeconds=3;test.settings(tmp,true);
         bars::Overlay restored;restored.settings(tmp,false);
         CHECK(!restored.opt.autoReserve && restored.opt.reservedPct==66.25f);
+        CHECK(restored.opt.panels==test.opt.panels);
         CHECK(restored.opt.dpsSeconds==7 && restored.opt.dpsTenths==9 && restored.opt.dpsIdleSeconds==3);
         CHECK(restored.opt.iconSize==36 && restored.opt.iconGap==0 && !restored.opt.showDps && restored.opt.right==400);
         CHECK(restored.opt.bar && restored.opt.marker && !restored.opt.coverage && restored.profiles.cull);
@@ -340,6 +386,7 @@ int main(int argc,char** argv) {
         auto window=saved.rfind(" 7");CHECK(window!=std::string::npos);
         std::filesystem::resize_file(path,window+4);
         restored.settings(tmp,false);
+        CHECK(restored.opt.panels==bars::PanelOptions{});
         CHECK(restored.opt.dpsTenths==9 && restored.opt.dpsIdleSeconds==5);
         std::filesystem::resize_file(path,window+2);
         restored.settings(tmp,false);
@@ -380,6 +427,12 @@ int main(int argc,char** argv) {
     CHECK(b.overlay.meter.losses.empty() && b.overlay.meter.previous.groups.empty() && b.overlay.meter.last==Clock::time_point{});
     b.overlay.opt.showDps=true;b.DrawUI();
     CHECK(b.overlay.meter.dps(1)==0);
+    treeOpen=true;b.overlay.meter.clear();b.DrawUI();
+    CHECK(!b.overlay.visible && b.overlay.cache.empty() && !b.overlay.meter.previous.groups.empty());
+    gamePaused=true;b.DrawUI();CHECK(b.overlay.meter.paused);
+    b.overlay.opt.panels.tree=false;b.DrawUI();CHECK(b.overlay.visible==5);
+    treeOpen=gamePaused=false;b.DrawUI();CHECK(!b.overlay.meter.paused);
+    std::cout<<"PASS - panel visibility and paused DPS clock\n";
     std::cout<<"PASS - DPS tracking stops when disabled and resumes fresh\n";
     ImGui::Begin("Settings");b.DrawSettings();ImGui::End();
     ImGui::Render();CHECK(ImGui::GetDrawData()->TotalVtxCount>0);

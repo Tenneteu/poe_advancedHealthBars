@@ -331,7 +331,21 @@ struct DamageMeter {
     bool hasDamage=false,idle=false;
     int64_t lastActive=0;
     int window=0,interval=0;
+    Clock::duration pausedTime{};
+    Clock::time_point pauseStart{};
+    bool paused=false;
+    void sample(const std::vector<Entity>& entities,Clock::time_point wall,bool isPaused,
+                int seconds,int tenths,int idleSeconds) {
+        if(isPaused) {
+            if(!paused)pauseStart=wall;
+            paused=true;
+            return;
+        }
+        if(paused){pausedTime+=wall-pauseStart;paused=false;}
+        update(entities,wall-pausedTime,seconds,tenths,idleSeconds);
+    }
     void clear(){
+        paused=false;pausedTime={};pauseStart={};
         previous.clear();next.clear();losses.clear();cumulative=0;last={};
         lastDamage=refreshAt={};display="0";hasDamage=idle=false;
         lastActive=0;window=interval=0;
@@ -390,7 +404,55 @@ struct DamageMeter {
         return buf;
     }
 };
+struct PanelOptions {
+    bool ritual=true,stash=true,vendor=true,inventory=true,tree=true,atlas=true;
+    bool operator==(const PanelOptions&) const = default;
+};
+
+struct PanelFilter {
+    PanelOptions cached;
+    Clock::time_point next{};
+    bool hidden=false;
+    static bool open(const Inventory& inv) {
+        return inv.Grid.Valid && inv.TotalBoxesX>0 && inv.TotalBoxesY>0;
+    }
+    static bool check(const Context* ctx,const PanelOptions& p) {
+        if(p.atlas) {
+            auto panel=ctx->Atlas.GetPanel();
+            if(panel && ctx->Ui.IsVisible(panel))return true;
+        }
+        // Shops and stash can open the backpack alongside their own panel.
+        if((p.stash || p.inventory) && (ctx->Game.EnumerateStashTabs(StashDomain::Own).IsOpen() ||
+                                      ctx->Game.EnumerateStashTabs(StashDomain::Guild).IsOpen()))return p.stash;
+        if(!p.ritual && !p.vendor && !p.inventory)return false;
+        ctx->Inventory.Scan(-1);
+        if((p.ritual || p.inventory) && (open(ctx->Inventory.Get(PSDK_INVENTORY_ID_RITUAL_SHOP)) ||
+            !ctx->Ui.FindElements(0,"tribute_button",UiMatchKind::ControlName,12,true,1).empty()))return p.ritual;
+        if((p.vendor || p.inventory) && open(ctx->Inventory.Get(PSDK_INVENTORY_ID_NPC_SHOP)))return p.vendor;
+        if(p.inventory) {
+            for(const auto& inv:ctx->Inventory.GetAll()) {
+                if(!open(inv))continue;
+                auto name=ctx->Inventory.GetName(inv.InventoryId);
+                std::string_view n=name?name:"";
+                if(n=="MainInventory1" || n=="Main Inventory" || n=="Backpack" || n=="Player Inventory" ||
+                   (inv.TotalBoxesX==12 && inv.TotalBoxesY==5))return true;
+            }
+        }
+        return false;
+    }
+    bool hide(const Context* ctx,const PanelOptions& p,bool tree,Clock::time_point now) {
+        if(tree)return p.tree;
+        if(now>=next || cached!=p) {
+            cached=p;
+            next=now+std::chrono::milliseconds(150);
+            hidden=check(ctx,p);
+        }
+        return hidden;
+    }
+};
+
 struct Options {
+    PanelOptions panels;
     int iconSize=22,iconGap=2;
     float iconPixels(float k) const {return std::round(iconSize*k);}
     float gapPixels(float k) const {return std::round(iconGap*k);}
@@ -441,7 +503,8 @@ struct Options {
 struct Overlay {
     Options opt;
     DamageMeter meter;
-    void resetMeter(){if(meter.last!=Clock::time_point{})meter.clear();}
+    PanelFilter panelFilter;
+    void resetMeter(){if(meter.paused || meter.last!=Clock::time_point{})meter.clear();}
     void drawMeter(ImGuiViewport* vp) {
         float k=vp->Size.y/1440.f;
         if(k<=0 || vp->Size.x<=0)return;
@@ -465,7 +528,7 @@ struct Overlay {
     Atlas atlas;
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
-    void clear() { resetMeter();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
+    void clear() { panelFilter={};resetMeter();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -482,6 +545,8 @@ struct Overlay {
             out<<"\nDecayMarker "<<opt.marker<<"\nUsableLife "<<opt.ignoreReserved<<' '<<opt.autoReserve<<' '<<opt.reservedPct;
             out<<"\nIcons "<<opt.iconSize<<' '<<opt.iconGap
                <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont<<' '<<opt.dpsSeconds<<' '<<opt.dpsTenths<<' '<<opt.dpsIdleSeconds;
+            auto& p=opt.panels;
+            out<<"\nPanels "<<p.ritual<<' '<<p.stash<<' '<<p.vendor<<' '<<p.inventory<<' '<<p.tree<<' '<<p.atlas;
         } else {
             Options v;
             std::ifstream in(file);
@@ -528,6 +593,9 @@ struct Overlay {
                             }
                         }
                     }
+                    PanelOptions p;
+                    if(in>>key && key=="Panels" && in>>p.ritual>>p.stash>>p.vendor>>p.inventory>>p.tree>>p.atlas)
+                        opt.panels=p;
                 }
                 else for(auto& g:profiles.groups){g.offset=opt.offset-Style::legacyDefault;g.damaged=opt.damaged;}
             }
@@ -689,7 +757,6 @@ struct Overlay {
         if(viewport->Size.y>0)overlayHeight=viewport->Size.y;
         visible=overlaps=0;
         if(!opt.enabled || !ctx->Game.IsInGame()) { clear(); return; }
-        if(opt.showIcons()) atlas.load(ctx->D3DDevice,dir);
         bool players=profiles.groups[5].enabled && !profiles.party.empty();
         auto snap=players?ctx->Game.GetSnapshot():ctx->Game.GetSnapshot(EntityType::Monster);
         if((snap.IsTown && !profiles.town) || (snap.IsHideout && !profiles.hideout)){clear();return;}
@@ -698,9 +765,14 @@ struct Overlay {
         if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
         auto now=Clock::now();
         if(opt.showDps && !snap.IsTown && !snap.IsHideout) {
-            if(!snap.IsPaused)meter.update(snap.Entities,now,opt.dpsSeconds,opt.dpsTenths,opt.dpsIdleSeconds);
+            meter.sample(snap.Entities,now,snap.IsPaused,opt.dpsSeconds,opt.dpsTenths,opt.dpsIdleSeconds);
             drawMeter(ImGui::GetMainViewport());
         } else resetMeter();
+        if(panelFilter.hide(ctx,opt.panels,snap.IsSkillTreeVisible,now)) {
+            cache.clear();hints.clear();
+            return;
+        }
+        if(opt.showIcons()) atlas.load(ctx->D3DDevice,dir);
         ++frame;
         float k=barScale();
         struct Item { const Entity* e; float x,y; int group; };
@@ -1067,6 +1139,18 @@ struct Overlay {
         bool clicked=preview();
         if(ImGui::BeginTabBar("Health bar settings")) {
             if(ImGui::BeginTabItem("Appearance",nullptr,clicked?ImGuiTabItemFlags_SetSelected:0)) {changed|=appearance();ImGui::EndTabItem();}
+            if(ImGui::BeginTabItem("Panels")) {
+                auto& p=opt.panels;
+                ImGui::TextUnformatted("Hide health bars, debuffs and Decay while these panels are open");
+                changed|=ImGui::Checkbox("Ritual Favours",&p.ritual);
+                changed|=ImGui::Checkbox("Personal and guild stash",&p.stash);
+                changed|=ImGui::Checkbox("NPC vendor",&p.vendor);
+                changed|=ImGui::Checkbox("Inventory only",&p.inventory);
+                changed|=ImGui::Checkbox("Passive skill tree",&p.tree);
+                changed|=ImGui::Checkbox("Atlas",&p.atlas);
+                ImGui::TextDisabled("DPS stays visible and updates until the game reports a pause.");
+                ImGui::EndTabItem();
+            }
             if(ImGui::BeginTabItem("Behaviour")) {changed|=behaviour();ImGui::EndTabItem();}
             char title[80];snprintf(title,sizeof(title),"Hidden monsters (%zu)###hidden",profiles.hidden.size());
             if(ImGui::BeginTabItem(title)){changed|=exclusions(ctx);ImGui::EndTabItem();}
