@@ -326,11 +326,18 @@ struct DamageMeter {
             [](auto time,const Loss& event){return time<event.time;});
         return first==losses.end()?0:(cumulative-first->before+seconds/2)/seconds;
     }
-    Clock::time_point last{};
+    Clock::time_point last{},lastDamage{},refreshAt{};
+    std::string display="0";
+    bool hasDamage=false,idle=false;
+    int64_t lastActive=0;
+    int window=0,interval=0;
     void clear(){
         previous.clear();next.clear();losses.clear();cumulative=0;last={};
+        lastDamage=refreshAt={};display="0";hasDamage=idle=false;
+        lastActive=0;window=interval=0;
     }
-    void update(const std::vector<Entity>& entities,Clock::time_point now) {
+    void update(const std::vector<Entity>& entities,Clock::time_point now,
+                int seconds=1,int tenths=2) {
         if(now-last>=1s)previous.clear(); // Never infer damage across a sampling gap.
         last=now;
         while(!losses.empty() && now-losses.front().time>=10s)losses.pop_front();
@@ -358,7 +365,21 @@ struct DamageMeter {
         }
         for(auto& g:next.groups)g.counted=false;
         std::swap(previous,next);
-        if(delta){losses.push_back({now,cumulative});cumulative+=delta;}
+        bool refresh=now>=refreshAt || seconds!=window || tenths!=interval;
+        if(delta) {
+            losses.push_back({now,cumulative});cumulative+=delta;
+            // Capture the final hit even when it lands between display refreshes.
+            refresh|=!hasDamage || now-lastDamage>=5s;
+            lastDamage=now;hasDamage=true;
+            lastActive=dps(seconds);
+        }
+        bool stale=hasDamage && now-lastDamage>=5s;
+        if(refresh || stale!=idle) {
+            idle=stale;
+            display=compact(idle || delta?lastActive:dps(seconds));
+            window=seconds;interval=tenths;
+            refreshAt=now+std::chrono::milliseconds(100*tenths);
+        }
     }
     static std::string compact(int64_t value) {
         if(value<1000)return std::to_string(value);
@@ -373,7 +394,7 @@ struct Options {
     float iconPixels(float k) const {return std::round(iconSize*k);}
     float gapPixels(float k) const {return std::round(iconGap*k);}
     bool showDps=true;
-    int right=580,bottom=176,dpsFont=19,dpsSeconds=1;
+    int right=580,bottom=176,dpsFont=19,dpsSeconds=1,dpsTenths=2;
     bool coverage=true;
     float damagePerPoint=10.5674f, targetFactor=1.f;
     int margin=0;
@@ -423,7 +444,7 @@ struct Overlay {
     void drawMeter(ImGuiViewport* vp) {
         float k=vp->Size.y/1440.f;
         if(k<=0 || vp->Size.x<=0)return;
-        auto text=DamageMeter::compact(meter.dps(opt.dpsSeconds));
+        const auto& text=meter.display;
         float size=opt.dpsFont*k;
         auto dims=ImGui::GetFont()->CalcTextSizeA(size,10000,0,text.c_str());
         float hw=std::min(vp->Size.x/2,std::max(49*k,dims.x/2+7*k));
@@ -433,7 +454,7 @@ struct Overlay {
         auto dl=ImGui::GetBackgroundDrawList();
         dl->AddRectFilled({x-hw,y-hh},{x+hw,y+hh},IM_COL32(10,9,13,210),3*k);
         dl->AddRect({x-hw,y-hh},{x+hw,y+hh},IM_COL32(175,144,82,175),3*k);
-        label(dl,x,y,size,IM_COL32(255,230,174,255),text.c_str());
+        label(dl,x,y,size,meter.idle?IM_COL32(255,90,90,255):IM_COL32(255,230,174,255),text.c_str());
     }
     Profiles profiles;
     int tab=2;
@@ -459,7 +480,7 @@ struct Overlay {
             profiles.save(out);
             out<<"\nDecayMarker "<<opt.marker<<"\nUsableLife "<<opt.ignoreReserved<<' '<<opt.autoReserve<<' '<<opt.reservedPct;
             out<<"\nIcons "<<opt.iconSize<<' '<<opt.iconGap
-               <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont<<' '<<opt.dpsSeconds;
+               <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont<<' '<<opt.dpsSeconds<<' '<<opt.dpsTenths;
         } else {
             Options v;
             std::ifstream in(file);
@@ -496,7 +517,11 @@ struct Overlay {
                     if(in>>key>>show>>x>>y>>font && key=="DPS" && x>=0 && x<=6000 && y>=0 && y<=1440 && font>=10 && font<=48) {
                         opt.showDps=show;opt.right=x;opt.bottom=y;opt.dpsFont=font;
                         int seconds;
-                        if(in>>seconds && seconds>=1 && seconds<=10)opt.dpsSeconds=seconds;
+                        if(in>>seconds && seconds>=1 && seconds<=10) {
+                            opt.dpsSeconds=seconds;
+                            int tenths;
+                            if(in>>tenths && tenths>=1 && tenths<=10)opt.dpsTenths=tenths;
+                        }
                     }
                 }
                 else for(auto& g:profiles.groups){g.offset=opt.offset-Style::legacyDefault;g.damaged=opt.damaged;}
@@ -668,7 +693,7 @@ struct Overlay {
         if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
         auto now=Clock::now();
         if(opt.showDps && !snap.IsTown && !snap.IsHideout) {
-            if(!snap.IsPaused)meter.update(snap.Entities,now);
+            if(!snap.IsPaused)meter.update(snap.Entities,now,opt.dpsSeconds,opt.dpsTenths);
             drawMeter(ImGui::GetMainViewport());
         } else resetMeter();
         ++frame;
@@ -1106,6 +1131,13 @@ struct Overlay {
                 ImGui::TextWrapped("Average enemy life and shield lost per second. Longer windows smooth out bursts. Includes damage from other sources. Duplicate monsters count once. Turning this off stops tracking.");
                 ImGui::BeginDisabled(!opt.showDps);
                 changed|=slider("Averaging window",opt.dpsSeconds,1,10,"%d s");
+                float interval=opt.dpsTenths*.1f;
+                ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x*.51f);
+                if(ImGui::SliderFloat("Display interval",&interval,.1f,1.f,"%.1f s",ImGuiSliderFlags_AlwaysClamp)) {
+                    opt.dpsTenths=std::clamp(int(std::round(interval*10)),1,10);
+                    changed=true;
+                }
+                ImGui::TextDisabled("After 5 seconds without damage, the last active DPS appears in red.");
                 changed|=slider("From right",opt.right,0,6000);
                 changed|=slider("From bottom",opt.bottom,0,1440);
                 changed|=slider("Number size",opt.dpsFont,10,48);
