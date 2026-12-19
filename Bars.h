@@ -315,18 +315,26 @@ struct DamageMeter {
         std::vector<Health> groups;
         void clear(){ids.clear();groups.clear();}
     } previous,next;
-    std::deque<std::pair<Clock::time_point,int64_t>> losses;
-    int64_t total=0;
+    // Keep ten seconds of cumulative samples so changing the window works immediately.
+    struct Loss { Clock::time_point time; int64_t before; };
+    std::deque<Loss> losses;
+    int64_t cumulative=0;
+    int64_t dps(int seconds) const {
+        seconds=std::clamp(seconds,1,10);
+        auto cutoff=last-std::chrono::seconds(seconds);
+        auto first=std::upper_bound(losses.begin(),losses.end(),cutoff,
+            [](auto time,const Loss& event){return time<event.time;});
+        return first==losses.end()?0:(cumulative-first->before+seconds/2)/seconds;
+    }
     Clock::time_point last{};
     void clear(){
-        previous.clear();next.clear();losses.clear();total=0;last={};
+        previous.clear();next.clear();losses.clear();cumulative=0;last={};
     }
     void update(const std::vector<Entity>& entities,Clock::time_point now) {
-        if(now-last>=1s)clear();
+        if(now-last>=1s)previous.clear(); // Never infer damage across a sampling gap.
         last=now;
-        while(!losses.empty() && now-losses.front().first>=1s) {
-            total-=losses.front().second;losses.pop_front();
-        }
+        while(!losses.empty() && now-losses.front().time>=10s)losses.pop_front();
+        if(losses.empty())cumulative=0;
         next.clear();
         // Keys reference snapshot strings and must never survive this call.
         std::map<decltype(groupKey(std::declval<const Entity&>())),size_t> merged;
@@ -350,7 +358,7 @@ struct DamageMeter {
         }
         for(auto& g:next.groups)g.counted=false;
         std::swap(previous,next);
-        if(delta){losses.emplace_back(now,delta);total+=delta;}
+        if(delta){losses.push_back({now,cumulative});cumulative+=delta;}
     }
     static std::string compact(int64_t value) {
         if(value<1000)return std::to_string(value);
@@ -365,7 +373,7 @@ struct Options {
     float iconPixels(float k) const {return std::round(iconSize*k);}
     float gapPixels(float k) const {return std::round(iconGap*k);}
     bool showDps=true;
-    int right=580,bottom=176,dpsFont=19;
+    int right=580,bottom=176,dpsFont=19,dpsSeconds=1;
     bool coverage=true;
     float damagePerPoint=10.5674f, targetFactor=1.f;
     int margin=0;
@@ -415,7 +423,7 @@ struct Overlay {
     void drawMeter(ImGuiViewport* vp) {
         float k=vp->Size.y/1440.f;
         if(k<=0 || vp->Size.x<=0)return;
-        auto text=DamageMeter::compact(meter.total);
+        auto text=DamageMeter::compact(meter.dps(opt.dpsSeconds));
         float size=opt.dpsFont*k;
         auto dims=ImGui::GetFont()->CalcTextSizeA(size,10000,0,text.c_str());
         float hw=std::min(vp->Size.x/2,std::max(49*k,dims.x/2+7*k));
@@ -451,7 +459,7 @@ struct Overlay {
             profiles.save(out);
             out<<"\nDecayMarker "<<opt.marker<<"\nUsableLife "<<opt.ignoreReserved<<' '<<opt.autoReserve<<' '<<opt.reservedPct;
             out<<"\nIcons "<<opt.iconSize<<' '<<opt.iconGap
-               <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont;
+               <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont<<' '<<opt.dpsSeconds;
         } else {
             Options v;
             std::ifstream in(file);
@@ -487,6 +495,8 @@ struct Overlay {
                     }
                     if(in>>key>>show>>x>>y>>font && key=="DPS" && x>=0 && x<=6000 && y>=0 && y<=1440 && font>=10 && font<=48) {
                         opt.showDps=show;opt.right=x;opt.bottom=y;opt.dpsFont=font;
+                        int seconds;
+                        if(in>>seconds && seconds>=1 && seconds<=10)opt.dpsSeconds=seconds;
                     }
                 }
                 else for(auto& g:profiles.groups){g.offset=opt.offset-Style::legacyDefault;g.damaged=opt.damaged;}
@@ -1093,8 +1103,9 @@ struct Overlay {
             }
             if(ImGui::BeginTabItem("DPS")) {
                 changed|=ImGui::Checkbox("Show DPS",&opt.showDps);
-                ImGui::TextWrapped("Estimated enemy life and shield lost in the last second. Includes damage from other sources. Duplicate monsters count once. Turning this off stops tracking.");
+                ImGui::TextWrapped("Average enemy life and shield lost per second. Longer windows smooth out bursts. Includes damage from other sources. Duplicate monsters count once. Turning this off stops tracking.");
                 ImGui::BeginDisabled(!opt.showDps);
+                changed|=slider("Averaging window",opt.dpsSeconds,1,10,"%d s");
                 changed|=slider("From right",opt.right,0,6000);
                 changed|=slider("From bottom",opt.bottom,0,1440);
                 changed|=slider("Number size",opt.dpsFont,10,48);
