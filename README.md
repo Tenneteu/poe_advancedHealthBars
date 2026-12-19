@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.6.3
+# Advanced Health Bars 0.6.4
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -8,7 +8,15 @@ Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and
 
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.6.3`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.6.4`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+
+## DPS and debuff layout
+
+In **Debuffs & Soulrend**, set icon size (12–48 px) and spacing (0–20 px) for both the overlay and previews. The defaults are 22 and 2 at 100% scale.
+
+**DPS** shows the last second of observed enemy life and energy shield loss in compact units such as 23.45K or 3.21M. The number starts above the right-hand skill bar. Adjust the centre with **From right** and **From bottom** in units scaled from 1440p. Turn off **Show DPS** to clear history and skip tracking and drawing entirely. The main overlay must be enabled.
+
+The meter uses the health bar duplicate rules independently of visual merging and group visibility. A monster leaving the snapshot does not count as a kill. Losses between samples, regeneration, shield modifiers and other damage sources can affect this estimate. The SDK provides no per-hit attribution here.
 
 ## Animated groups
 

@@ -6,6 +6,29 @@ static int value=10, areaId=4, watched=0, exists=1;
 int main(int argc,char** argv) {
     HostAbi host{};
     {
+        using namespace std::chrono_literals;
+        bars::DamageMeter meter;
+        std::vector<Entity> enemies(6);
+        for(int i=0;i<6;i++) {
+            auto& e=enemies[i];e.Id=i+1;e.IsValid=true;e.EntityType=EntityType::Monster;
+            e.CurrentHP=e.MaxHP=10000;e.CurrentES=e.MaxES=100;
+            e.Components.Life=i<5?1:2;e.Components.Render=i<5?10:20;
+        }
+        auto t=Clock::now();
+        meter.update(enemies,t);CHECK(meter.total==0 && meter.previous.groups.size()==2);
+        for(auto& e:enemies){e.CurrentHP-=1000;e.CurrentES=0;}
+        meter.update(enemies,t+100ms);CHECK(meter.total==2200);
+        enemies.erase(enemies.begin(),enemies.begin()+4);
+        enemies[0].CurrentHP=0;enemies[1].CurrentHP+=100;
+        meter.update(enemies,t+300ms);CHECK(meter.total==11200);
+        meter.update({},t+500ms);CHECK(meter.total==11200);
+        meter.update(enemies,t+1100ms);CHECK(meter.total==9000);
+        meter.update(enemies,t+1300ms);CHECK(meter.total==0);
+        CHECK(meter.compact(23450)=="23.45K" && meter.compact(331870)=="331.87K");
+        CHECK(meter.compact(3210000)=="3.21M" && meter.compact(999999)=="1.00M");
+        std::cout<<"PASS - rolling DPS, duplicate aliases, separate targets, death, recovery, expiry and units\n";
+    }
+    {
         bars::Options opt;
         Vital life{};life.Valid=true;life.Total=2178;life.ReservedFlat=1443;
         CHECK(opt.usableLife(2178,735,life)==735 && opt.usableLife(2178,300,life)==735);
@@ -213,6 +236,17 @@ int main(int argc,char** argv) {
             int next=dl->VtxBuffer.Size;
             render();CHECK(std::abs(dl->VtxBuffer[next].pos.y-y+offset)<.01f);
         }
+        st.icons.push_back({"contagion",1,3,3});
+        test.opt.iconSize=32;test.opt.iconGap=7;
+        int iconsStart=dl->VtxBuffer.Size;render();
+        auto verts=dl->VtxBuffer.Data+iconsStart;
+        CHECK(verts[1].pos.x-verts[0].pos.x==34);
+        bool second=false;
+        for(int j=iconsStart+4;j<dl->VtxBuffer.Size;++j) {
+            auto& v=dl->VtxBuffer[j];
+            if(v.col==verts[0].col && v.pos.x==verts[0].pos.x+39 && v.pos.y==verts[0].pos.y)second=true;
+        }
+        CHECK(second);
         test.opt.debuffsOnly=false;
         CHECK(test.opt.ids && test.opt.needDecay() && !test.opt.showIcons());
         std::cout<<"PASS - debuffs only, empty row, offsets and full mode restoration\n";
@@ -243,9 +277,11 @@ int main(int argc,char** argv) {
         test.opt.bar=false;render();CHECK(firstX(track)<0 && firstX(purple)<0 && firstX(bright)<0);
         auto tmp=std::filesystem::temp_directory_path()/("AHB-settings-"+std::to_string(GetCurrentProcessId()));
         CHECK(std::filesystem::create_directory(tmp));
-        test.opt.bar=true;test.opt.marker=true;test.opt.autoReserve=false;test.opt.reservedPct=66.25f;test.settings(tmp,true);
+        test.opt.bar=true;test.opt.marker=true;test.opt.autoReserve=false;test.opt.reservedPct=66.25f;
+        test.opt.iconSize=36;test.opt.iconGap=0;test.opt.showDps=false;test.opt.right=400;test.settings(tmp,true);
         bars::Overlay restored;restored.settings(tmp,false);
         CHECK(!restored.opt.autoReserve && restored.opt.reservedPct==66.25f);
+        CHECK(restored.opt.iconSize==36 && restored.opt.iconGap==0 && !restored.opt.showDps && restored.opt.right==400);
         CHECK(restored.opt.bar && restored.opt.marker && !restored.opt.coverage && restored.profiles.cull);
         auto path=tmp/"bars.ini";
         std::ifstream input(path,std::ios::binary);
@@ -278,6 +314,12 @@ int main(int argc,char** argv) {
     b.overlay.opt.merge=false;
     b.DrawUI();
     CHECK(b.overlay.visible==5);
+    CHECK(!b.overlay.meter.previous.groups.empty());
+    b.overlay.opt.showDps=false;b.DrawUI();b.DrawUI();
+    CHECK(b.overlay.meter.previous.groups.empty() && b.overlay.meter.last==Clock::time_point{});
+    b.overlay.opt.showDps=true;b.DrawUI();
+    CHECK(b.overlay.meter.total==0);
+    std::cout<<"PASS - DPS tracking stops when disabled and resumes fresh\n";
     ImGui::Begin("Settings");b.DrawSettings();ImGui::End();
     ImGui::Render();CHECK(ImGui::GetDrawData()->TotalVtxCount>0);
     std::cout<<"PASS - ImGui, overlap grouping, separate IDs and filtering\n";

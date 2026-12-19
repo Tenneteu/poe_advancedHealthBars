@@ -291,7 +291,7 @@ struct Probe final: Plugin {
         if(!HostCompatible()) { ImGui::TextUnformatted("Incompatible host SDK"); return; }
         auto now=Clock::now();
         tick(now);
-        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.6.3");
+        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.6.4");
         overlay.menu(ctx(),DirectoryPath());
         ImGui::TextUnformatted("Diagnostic recorder");
         if(id && !data.empty() && !groupRun) {
@@ -373,6 +373,6 @@ struct Probe final: Plugin {
 };
 extern "C" PLUGIN_API Plugin* CreatePlugin() { return new Probe; }
 extern "C" PLUGIN_API void DestroyPlugin(Plugin* p) { delete p; }
-POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","0.6.3","Local",
+POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","0.6.4","Local",
     "Enemy health bars, debuffs, estimated Decay coverage and the Soulrend recorder.")
 

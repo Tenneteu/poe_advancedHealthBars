@@ -1,5 +1,7 @@
 #pragma once
 #include <iomanip>
+#include <deque>
+#include <utility>
 #include <d3d11.h>
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -239,11 +241,12 @@ inline void aggregate(Status& s,const std::vector<Buff>& effects,const Atlas& at
         return a.rank!=b.rank ? a.rank<b.rank : a.name<b.name;
     });
 }
-inline bool eligible(const Entity& e) {
-    return e.IsValid && e.Id && e.EntityType==EntityType::Monster && e.CurrentHP>0 &&
+inline bool damageTarget(const Entity& e) {
+    return e.IsValid && e.Id && e.EntityType==EntityType::Monster &&
         e.MaxHP>0 && !e.IsSleeping && e.EntityState!=EntityState::MonsterFriendly &&
         e.EntityState!=EntityState::PinnacleBossHidden && e.EntityState!=EntityState::Useless;
 }
+inline bool eligible(const Entity& e) {return e.CurrentHP>0 && damageTarget(e);}
 // Compare snapshot values only. Never retain a host entity or component pointer.
 inline auto groupKey(const Entity& e) {
     auto life=e.Components.Life,render=e.Components.Render;
@@ -300,7 +303,69 @@ struct Meter {
         }
     }
 };
+// A snapshot can expose multiple IDs for one monster. Match all aliases to
+// the previous sample, but charge each old and new group at most once.
+struct DamageMeter {
+    struct Health {
+        int hp,es,maxHp,maxEs;
+        bool counted=false;
+    };
+    struct Sample {
+        std::unordered_map<uint32_t,size_t> ids;
+        std::vector<Health> groups;
+        void clear(){ids.clear();groups.clear();}
+    } previous,next;
+    std::deque<std::pair<Clock::time_point,int64_t>> losses;
+    int64_t total=0;
+    Clock::time_point last{};
+    void clear(){
+        previous.clear();next.clear();losses.clear();total=0;last={};
+    }
+    void update(const std::vector<Entity>& entities,Clock::time_point now) {
+        if(now-last>=1s)clear();
+        last=now;
+        while(!losses.empty() && now-losses.front().first>=1s) {
+            total-=losses.front().second;losses.pop_front();
+        }
+        next.clear();
+        // Keys reference snapshot strings and must never survive this call.
+        std::map<decltype(groupKey(std::declval<const Entity&>())),size_t> merged;
+        int64_t delta=0;
+        for(const auto& e:entities) {
+            if(!damageTarget(e) || !positioned(e) || e.CurrentHP<0 || e.CurrentHP>e.MaxHP ||
+               e.CurrentES<0 || e.CurrentES>e.MaxES)continue;
+            auto [it,first]=merged.try_emplace(groupKey(e),next.groups.size());
+            if(first)next.groups.push_back({e.CurrentHP,e.CurrentES,e.MaxHP,e.MaxES});
+            if(!next.ids.emplace(e.Id,it->second).second)continue;
+            auto old=previous.ids.find(e.Id);
+            if(old==previous.ids.end())continue;
+            auto& before=previous.groups[old->second];
+            auto& after=next.groups[it->second];
+            if(before.counted || after.counted || before.maxHp!=after.maxHp || before.maxEs!=after.maxEs)continue;
+            int64_t lost=int64_t(std::max(0,before.hp-after.hp))+std::max(0,before.es-after.es);
+            if(lost>0) {
+                delta+=lost;
+                before.counted=after.counted=true;
+            }
+        }
+        for(auto& g:next.groups)g.counted=false;
+        std::swap(previous,next);
+        if(delta){losses.emplace_back(now,delta);total+=delta;}
+    }
+    static std::string compact(int64_t value) {
+        if(value<1000)return std::to_string(value);
+        char buf[40];
+        double unit=value>=999995000?1e9:value>=999995?1e6:1e3;
+        snprintf(buf,sizeof(buf),"%.2f%s",std::round(value*100./unit)/100.,unit==1e9?"B":unit==1e6?"M":"K");
+        return buf;
+    }
+};
 struct Options {
+    int iconSize=22,iconGap=2;
+    float iconPixels(float k) const {return std::round(iconSize*k);}
+    float gapPixels(float k) const {return std::round(iconGap*k);}
+    bool showDps=true;
+    int right=580,bottom=176,dpsFont=19;
     bool coverage=true;
     float damagePerPoint=10.5674f, targetFactor=1.f;
     int margin=0;
@@ -345,6 +410,23 @@ struct Options {
 };
 struct Overlay {
     Options opt;
+    DamageMeter meter;
+    void resetMeter(){if(meter.last!=Clock::time_point{})meter.clear();}
+    void drawMeter(ImGuiViewport* vp) {
+        float k=vp->Size.y/1440.f;
+        if(k<=0 || vp->Size.x<=0)return;
+        auto text=DamageMeter::compact(meter.total);
+        float size=opt.dpsFont*k;
+        auto dims=ImGui::GetFont()->CalcTextSizeA(size,10000,0,text.c_str());
+        float hw=std::min(vp->Size.x/2,std::max(49*k,dims.x/2+7*k));
+        float hh=std::min(vp->Size.y/2,size/2+5*k);
+        float x=vp->Pos.x+std::clamp(vp->Size.x-opt.right*k,hw,vp->Size.x-hw);
+        float y=vp->Pos.y+std::clamp(vp->Size.y-opt.bottom*k,hh,vp->Size.y-hh);
+        auto dl=ImGui::GetBackgroundDrawList();
+        dl->AddRectFilled({x-hw,y-hh},{x+hw,y+hh},IM_COL32(10,9,13,210),3*k);
+        dl->AddRect({x-hw,y-hh},{x+hw,y+hh},IM_COL32(175,144,82,175),3*k);
+        label(dl,x,y,size,IM_COL32(255,230,174,255),text.c_str());
+    }
     Profiles profiles;
     int tab=2;
     int selfTotal=0,selfUsable=0;
@@ -353,7 +435,7 @@ struct Overlay {
     Atlas atlas;
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
-    void clear() { selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
+    void clear() { resetMeter();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -368,6 +450,8 @@ struct Overlay {
                <<' '<<opt.live<<' '<<opt.predict<<' '<<opt.debuffsOnly<<' '<<opt.debuffOffset;
             profiles.save(out);
             out<<"\nDecayMarker "<<opt.marker<<"\nUsableLife "<<opt.ignoreReserved<<' '<<opt.autoReserve<<' '<<opt.reservedPct;
+            out<<"\nIcons "<<opt.iconSize<<' '<<opt.iconGap
+               <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont;
         } else {
             Options v;
             std::ifstream in(file);
@@ -396,6 +480,13 @@ struct Overlay {
                     bool ignore,automatic;float percent;
                     if(in>>key>>ignore>>automatic>>percent && key=="UsableLife" && percent>=0 && percent<=100) {
                         opt.ignoreReserved=ignore;opt.autoReserve=automatic;opt.reservedPct=percent;
+                    }
+                    int size,gap,x,y,font;bool show;
+                    if(in>>key>>size>>gap && key=="Icons" && size>=12 && size<=48 && gap>=0 && gap<=20) {
+                        opt.iconSize=size;opt.iconGap=gap;
+                    }
+                    if(in>>key>>show>>x>>y>>font && key=="DPS" && x>=0 && x<=6000 && y>=0 && y<=1440 && font>=10 && font<=48) {
+                        opt.showDps=show;opt.right=x;opt.bottom=y;opt.dpsFont=font;
                     }
                 }
                 else for(auto& g:profiles.groups){g.offset=opt.offset-Style::legacyDefault;g.damaged=opt.damaged;}
@@ -493,21 +584,22 @@ struct Overlay {
                 label(dl,x,y+(profiles.font*.5f+3)*k,profiles.font*k,g.fg,tag.c_str());
             }
         }
-        float icon=std::round(22*k),gap=std::max(2.f,std::round(2*k));
+        float icon=opt.iconPixels(k),gap=opt.gapPixels(k);
+        float iconScale=icon/22.f;
         int n=opt.showIcons() ? std::min(int(s.icons.size()),opt.limit) : 0;
         bool badge=(stylePreview || !opt.debuffsOnly) && opt.decay && (s.decay>=0 || s.tracker);
         float badgeW=0;
         if(badge) {
             if(s.decay>=0) snprintf(text,sizeof(text),"D %d",s.decay);
             else strcpy_s(text,"D ?");
-            badgeW=ImGui::GetFont()->CalcTextSizeA(13*k,10000,0,text).x+10*k;
+            badgeW=ImGui::GetFont()->CalcTextSizeA(13*std::min(k,iconScale),10000,0,text).x+10*k;
         }
         float left=std::round(x-(n*(icon+gap)-(n&&!badge?gap:0)+badgeW)/2);
         float bottom=top-(4+opt.debuffOffset)*k,up=bottom-icon;
         if(badge) {
             dl->AddRectFilled({left,up},{left+badgeW,bottom},IM_COL32(38,15,55,250),2);
             dl->AddRect({left,up},{left+badgeW,bottom},IM_COL32(176,106,231,255),2);
-            label(dl,left+badgeW/2,up+icon/2,13*k,lavender,text);
+            label(dl,left+badgeW/2,up+icon/2,13*std::min(k,iconScale),lavender,text);
             left+=badgeW+gap;
         }
         for(int i=0;i<n;++i,left+=icon+gap) {
@@ -521,14 +613,14 @@ struct Overlay {
                    {(64*col+0.5f)/atlas.w,(64*row+0.5f)/atlas.h},{(64*col+63.5f)/atlas.w,(64*row+63.5f)/atlas.h});
             } else {
                 const char* names[]={"SR","W","Ds","C","H","?"};
-                label(dl,left+icon/2,up+6*k,11*k,lavender,names[b.rank]);
+                label(dl,left+icon/2,up+6*iconScale,11*iconScale,lavender,names[b.rank]);
             }
             bool stack=b.count>1 || b.name=="withered";
             if(stack || (opt.timers && b.seconds>0)) {
                 if(stack) snprintf(text,sizeof(text),"%d",b.count);
                 else snprintf(text,sizeof(text),b.seconds<10?"%.1f":"%.0f",b.seconds);
-                dl->AddRectFilled({left,bottom-11*k},{left+icon,bottom},IM_COL32(4,3,9,175));
-                label(dl,left+icon/2,bottom-5.8f*k,11*k,IM_COL32_WHITE,text);
+                dl->AddRectFilled({left,bottom-11*iconScale},{left+icon,bottom},IM_COL32(4,3,9,175));
+                label(dl,left+icon/2,bottom-5.8f*iconScale,11*iconScale,IM_COL32_WHITE,text);
             }
             dl->AddRect({left,up},{left+icon,bottom},b.rank==0?lavender:IM_COL32(169,146,115,245));
         }
@@ -565,6 +657,10 @@ struct Overlay {
         float dt=std::clamp(ImGui::GetIO().DeltaTime,.001f,.25f);
         if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
         auto now=Clock::now();
+        if(opt.showDps && !snap.IsTown && !snap.IsHideout) {
+            if(!snap.IsPaused)meter.update(snap.Entities,now);
+            drawMeter(ImGui::GetMainViewport());
+        } else resetMeter();
         ++frame;
         float k=barScale();
         struct Item { const Entity* e; float x,y; int group; };
@@ -710,11 +806,11 @@ struct Overlay {
                 widths[i]=std::max(widths[i],g.width*k+28*k+10);
             }
             if(icons || badge) {
-                float gap=std::max(2.f,std::round(2*k));
-                float row=icons*(std::round(22*k)+gap);
+                float gap=opt.gapPixels(k);
+                float row=icons*(opt.iconPixels(k)+gap);
                 if(badge)row+=ImGui::GetFont()->CalcTextSizeA(13*k,10000,0,"D 3000").x+10*k;
                 widths[i]=std::max(widths[i],row+16);
-                above=std::max(above,10+k*(g.offset+body+26+opt.debuffOffset));
+                above=std::max(above,10+k*(g.offset+body+4+opt.iconSize+opt.debuffOffset));
                 below=std::max(below,8-k*(g.offset+(g.life?g.height:0)+4+opt.debuffOffset));
             }
             above=std::max(above,8+k*(g.offset+body));
@@ -935,6 +1031,8 @@ struct Overlay {
             char title[80];snprintf(title,sizeof(title),"Hidden monsters (%zu)###hidden",profiles.hidden.size());
             if(ImGui::BeginTabItem(title)){changed|=exclusions(ctx);ImGui::EndTabItem();}
             if(ImGui::BeginTabItem("Debuffs & Soulrend")) {
+            changed|=slider("Icon size",opt.iconSize,12,48);
+            changed|=slider("Icon spacing",opt.iconGap,0,20);
             changed|=ImGui::Checkbox("Debuffs only",&opt.debuffsOnly);
             changed|=ImGui::SliderInt("Debuff vertical offset",&opt.debuffOffset,-120,180,"%d px",ImGuiSliderFlags_AlwaysClamp);
             ImGui::TextDisabled("Positive moves icons up. Negative moves them down.");
@@ -947,11 +1045,12 @@ struct Overlay {
             auto p=ImGui::GetCursorScreenPos();
             float k=barScale();
             float cx=p.x+ImGui::GetContentRegionAvail().x/2;
-            float anchor=p.y+(46+std::max(0,opt.debuffOffset))*k;
+            float topSpace=opt.iconSize+12+profiles.groups[2].height+std::max(0,opt.debuffOffset);
+            float anchor=p.y+topSpace*k;
             auto drawList=ImGui::GetWindowDrawList();
             if(opt.debuffsOnly)drawList->AddLine({cx-35*k,anchor},{cx+35*k,anchor},IM_COL32(140,140,140,180));
             paint(drawList,example,sample,cx,anchor,k,false);
-            ImGui::Dummy({1,(78+std::abs(opt.debuffOffset))*k});
+            ImGui::Dummy({1,(topSpace+profiles.font+24+std::max(0,-opt.debuffOffset))*k});
             ImGui::BeginDisabled(opt.debuffsOnly);
             if(opt.bar && !opt.debuffsOnly) {
                 if(opt.marker)ImGui::TextWrapped("Purple marks estimated stored damage as a fraction of maximum life. Enable Life for each group that should show it.");
@@ -991,6 +1090,18 @@ struct Overlay {
             changed|=ImGui::Checkbox("Timers",&opt.timers);
             changed|=slider("Max icons",opt.limit,1,8,"%d");
             ImGui::EndTabItem();
+            }
+            if(ImGui::BeginTabItem("DPS")) {
+                changed|=ImGui::Checkbox("Show DPS",&opt.showDps);
+                ImGui::TextWrapped("Estimated enemy life and shield lost in the last second. Includes damage from other sources. Duplicate monsters count once. Turning this off stops tracking.");
+                ImGui::BeginDisabled(!opt.showDps);
+                changed|=slider("From right",opt.right,0,6000);
+                changed|=slider("From bottom",opt.bottom,0,1440);
+                changed|=slider("Number size",opt.dpsFont,10,48);
+                ImGui::TextDisabled("Distances scale with screen height from 1440p.");
+                if(ImGui::Button("Reset DPS position")){opt.right=580;opt.bottom=176;changed=true;}
+                ImGui::EndDisabled();
+                ImGui::EndTabItem();
             }
             ImGui::EndTabBar();
         }
