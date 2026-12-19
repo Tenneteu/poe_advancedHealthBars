@@ -427,10 +427,18 @@ int main(int argc,char** argv) {
     CHECK(b.overlay.meter.losses.empty() && b.overlay.meter.previous.groups.empty() && b.overlay.meter.last==Clock::time_point{});
     b.overlay.opt.showDps=true;b.DrawUI();
     CHECK(b.overlay.meter.dps(1)==0);
-    treeOpen=true;b.overlay.meter.clear();b.DrawUI();
+    auto signalled=[](){
+        wchar_t name[96];
+        swprintf_s(name,L"Local\\Tenneteu.AHB.HidePanels.v1.%lu",GetCurrentProcessId());
+        HANDLE h=OpenEventW(SYNCHRONIZE,FALSE,name);
+        if(!h)return false;
+        CloseHandle(h);return true;
+    };
+    CHECK(!signalled());
+    treeOpen=true;b.overlay.meter.clear();b.DrawUI();CHECK(signalled());
     CHECK(!b.overlay.visible && b.overlay.cache.empty() && !b.overlay.meter.previous.groups.empty());
     gamePaused=true;b.DrawUI();CHECK(b.overlay.meter.paused);
-    b.overlay.opt.panels.tree=false;b.DrawUI();CHECK(b.overlay.visible==5);
+    b.overlay.opt.panels.tree=false;b.DrawUI();CHECK(b.overlay.visible==5 && !signalled());
     treeOpen=gamePaused=false;b.DrawUI();CHECK(!b.overlay.meter.paused);
     std::cout<<"PASS - panel visibility and paused DPS clock\n";
     std::cout<<"PASS - DPS tracking stops when disabled and resumes fresh\n";

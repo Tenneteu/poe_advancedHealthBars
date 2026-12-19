@@ -500,7 +500,27 @@ struct Options {
     bool needDecay() const { return !debuffsOnly && (bar || decay); }
     int scale=100,offset=Style::legacyDefault,limit=5; // Legacy global field.
 };
+// The last handle closes on panel exit, disable or unload. No game data is shared.
+struct PanelSignal {
+    HANDLE event=nullptr;
+    PanelSignal()=default;
+    PanelSignal(const PanelSignal&)=delete;
+    PanelSignal& operator=(const PanelSignal&)=delete;
+    ~PanelSignal(){set(false);}
+    void set(bool hide) {
+        if(hide && !event) {
+            wchar_t name[96];
+            swprintf_s(name,L"Local\\Tenneteu.AHB.HidePanels.v1.%lu",GetCurrentProcessId());
+            event=CreateEventW(nullptr,TRUE,TRUE,name);
+        } else if(!hide && event) {
+            CloseHandle(event);
+            event=nullptr;
+        }
+    }
+};
+
 struct Overlay {
+    PanelSignal panelSignal;
     Options opt;
     DamageMeter meter;
     PanelFilter panelFilter;
@@ -528,7 +548,7 @@ struct Overlay {
     Atlas atlas;
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
-    void clear() { panelFilter={};resetMeter();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
+    void clear() { panelSignal.set(false);panelFilter={};resetMeter();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -768,7 +788,9 @@ struct Overlay {
             meter.sample(snap.Entities,now,snap.IsPaused,opt.dpsSeconds,opt.dpsTenths,opt.dpsIdleSeconds);
             drawMeter(ImGui::GetMainViewport());
         } else resetMeter();
-        if(panelFilter.hide(ctx,opt.panels,snap.IsSkillTreeVisible,now)) {
+        bool hidePanels=panelFilter.hide(ctx,opt.panels,snap.IsSkillTreeVisible,now);
+        panelSignal.set(hidePanels);
+        if(hidePanels) {
             cache.clear();hints.clear();
             return;
         }
