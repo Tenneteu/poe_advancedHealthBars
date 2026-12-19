@@ -337,7 +337,7 @@ struct DamageMeter {
         lastActive=0;window=interval=0;
     }
     void update(const std::vector<Entity>& entities,Clock::time_point now,
-                int seconds=1,int tenths=2) {
+                int seconds=1,int tenths=2,int idleSeconds=5) {
         if(now-last>=1s)previous.clear(); // Never infer damage across a sampling gap.
         last=now;
         while(!losses.empty() && now-losses.front().time>=10s)losses.pop_front();
@@ -365,15 +365,16 @@ struct DamageMeter {
         }
         for(auto& g:next.groups)g.counted=false;
         std::swap(previous,next);
+        const auto delay=std::chrono::seconds(std::clamp(idleSeconds,1,10));
         bool refresh=now>=refreshAt || seconds!=window || tenths!=interval;
         if(delta) {
             losses.push_back({now,cumulative});cumulative+=delta;
             // Capture the final hit even when it lands between display refreshes.
-            refresh|=!hasDamage || now-lastDamage>=5s;
+            refresh|=!hasDamage || now-lastDamage>=delay;
             lastDamage=now;hasDamage=true;
             lastActive=dps(seconds);
         }
-        bool stale=hasDamage && now-lastDamage>=5s;
+        bool stale=hasDamage && now-lastDamage>=delay;
         if(refresh || stale!=idle) {
             idle=stale;
             display=compact(idle || delta?lastActive:dps(seconds));
@@ -394,7 +395,7 @@ struct Options {
     float iconPixels(float k) const {return std::round(iconSize*k);}
     float gapPixels(float k) const {return std::round(iconGap*k);}
     bool showDps=true;
-    int right=580,bottom=176,dpsFont=19,dpsSeconds=1,dpsTenths=2;
+    int right=580,bottom=176,dpsFont=19,dpsSeconds=1,dpsTenths=2,dpsIdleSeconds=5;
     bool coverage=true;
     float damagePerPoint=10.5674f, targetFactor=1.f;
     int margin=0;
@@ -480,7 +481,7 @@ struct Overlay {
             profiles.save(out);
             out<<"\nDecayMarker "<<opt.marker<<"\nUsableLife "<<opt.ignoreReserved<<' '<<opt.autoReserve<<' '<<opt.reservedPct;
             out<<"\nIcons "<<opt.iconSize<<' '<<opt.iconGap
-               <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont<<' '<<opt.dpsSeconds<<' '<<opt.dpsTenths;
+               <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont<<' '<<opt.dpsSeconds<<' '<<opt.dpsTenths<<' '<<opt.dpsIdleSeconds;
         } else {
             Options v;
             std::ifstream in(file);
@@ -520,7 +521,11 @@ struct Overlay {
                         if(in>>seconds && seconds>=1 && seconds<=10) {
                             opt.dpsSeconds=seconds;
                             int tenths;
-                            if(in>>tenths && tenths>=1 && tenths<=10)opt.dpsTenths=tenths;
+                            if(in>>tenths && tenths>=1 && tenths<=10) {
+                                opt.dpsTenths=tenths;
+                                int idle;
+                                if(in>>idle && idle>=1 && idle<=10)opt.dpsIdleSeconds=idle;
+                            }
                         }
                     }
                 }
@@ -693,7 +698,7 @@ struct Overlay {
         if(snap.AreaChangeCounter!=area){clear();area=snap.AreaChangeCounter;}
         auto now=Clock::now();
         if(opt.showDps && !snap.IsTown && !snap.IsHideout) {
-            if(!snap.IsPaused)meter.update(snap.Entities,now,opt.dpsSeconds,opt.dpsTenths);
+            if(!snap.IsPaused)meter.update(snap.Entities,now,opt.dpsSeconds,opt.dpsTenths,opt.dpsIdleSeconds);
             drawMeter(ImGui::GetMainViewport());
         } else resetMeter();
         ++frame;
@@ -1137,7 +1142,8 @@ struct Overlay {
                     opt.dpsTenths=std::clamp(int(std::round(interval*10)),1,10);
                     changed=true;
                 }
-                ImGui::TextDisabled("After 5 seconds without damage, the last active DPS appears in red.");
+                changed|=slider("Idle delay",opt.dpsIdleSeconds,1,10,"%d s");
+                ImGui::TextDisabled("After this long without damage, the last active DPS appears in red.");
                 changed|=slider("From right",opt.right,0,6000);
                 changed|=slider("From bottom",opt.bottom,0,1440);
                 changed|=slider("Number size",opt.dpsFont,10,48);

@@ -59,6 +59,21 @@ int main(int argc,char** argv) {
         CHECK(meter.idle && meter.display=="90");
         meter.clear();CHECK(!meter.idle && !meter.hasDamage && meter.display=="0");
         std::cout<<"PASS - display interval, final hit, idle timeout, resume and reset\n";
+        for(int delay:{1,3,10}) {
+            meter.clear();
+            auto sample=[&](auto when){meter.update(enemies,when,1,10,delay);};
+            sample(t);
+            enemies.back().CurrentHP-=123;
+            sample(t+100ms);
+            auto deadline=t+100ms+std::chrono::seconds(delay);
+            sample(deadline-1ms);CHECK(!meter.idle);
+            sample(deadline);CHECK(meter.idle && meter.display=="123");
+            enemies.back().CurrentHP-=42;
+            sample(deadline+1ms);CHECK(!meter.idle && meter.display=="42");
+        }
+        meter.update(enemies,t+12s,1,10,1);CHECK(meter.idle);
+        meter.update(enemies,t+12s,1,10,10);CHECK(!meter.idle);
+        std::cout<<"PASS - configurable DPS idle delay, live adjustment and immediate resume\n";
         CHECK(meter.compact(23450)=="23.45K" && meter.compact(331870)=="331.87K");
         CHECK(meter.compact(3210000)=="3.21M" && meter.compact(999999)=="1.00M");
         std::cout<<"PASS - rolling DPS, duplicate aliases, separate targets, death, recovery, expiry and units\n";
@@ -313,16 +328,19 @@ int main(int argc,char** argv) {
         auto tmp=std::filesystem::temp_directory_path()/("AHB-settings-"+std::to_string(GetCurrentProcessId()));
         CHECK(std::filesystem::create_directory(tmp));
         test.opt.bar=true;test.opt.marker=true;test.opt.autoReserve=false;test.opt.reservedPct=66.25f;
-        test.opt.iconSize=36;test.opt.iconGap=0;test.opt.showDps=false;test.opt.right=400;test.opt.dpsSeconds=7;test.opt.dpsTenths=9;test.settings(tmp,true);
+        test.opt.iconSize=36;test.opt.iconGap=0;test.opt.showDps=false;test.opt.right=400;test.opt.dpsSeconds=7;test.opt.dpsTenths=9;test.opt.dpsIdleSeconds=3;test.settings(tmp,true);
         bars::Overlay restored;restored.settings(tmp,false);
         CHECK(!restored.opt.autoReserve && restored.opt.reservedPct==66.25f);
-        CHECK(restored.opt.dpsSeconds==7 && restored.opt.dpsTenths==9);
+        CHECK(restored.opt.dpsSeconds==7 && restored.opt.dpsTenths==9 && restored.opt.dpsIdleSeconds==3);
         CHECK(restored.opt.iconSize==36 && restored.opt.iconGap==0 && !restored.opt.showDps && restored.opt.right==400);
         CHECK(restored.opt.bar && restored.opt.marker && !restored.opt.coverage && restored.profiles.cull);
         auto path=tmp/"bars.ini";
         std::ifstream input(path,std::ios::binary);
         std::string saved((std::istreambuf_iterator<char>(input)),{});input.close();
         auto window=saved.rfind(" 7");CHECK(window!=std::string::npos);
+        std::filesystem::resize_file(path,window+4);
+        restored.settings(tmp,false);
+        CHECK(restored.opt.dpsTenths==9 && restored.opt.dpsIdleSeconds==5);
         std::filesystem::resize_file(path,window+2);
         restored.settings(tmp,false);
         CHECK(restored.opt.dpsSeconds==7 && restored.opt.dpsTenths==2);
