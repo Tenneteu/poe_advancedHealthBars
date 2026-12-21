@@ -296,6 +296,44 @@ int main(int argc,char** argv) {
         }
     };
     host.render.world_to_screen=[](float x,float y,float,float* sx,float* sy){*sx=x;*sy=y;return 1;};
+    {
+        static int stage=0;
+        HostAbi mock=host;
+        mock.entities.enumerate=[](PsdkEntityVisitorFn cb,void* u){
+            if(stage==1)return;
+            for(int i=0;i<3;++i) {
+                ComponentAddressesAbi c{};c.life=50;c.render=70+i;
+                EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.id=100+stage*10+i;
+                e.hp_current=1100;e.hp_max=2000;e.is_valid=1;e.rarity=i==2?2:3;e.grid_x=i*15.f;
+                cb(&e,&c,u);
+            }
+        };
+        mock.ui_find_elements=[](uintptr_t,const char*,int,int,int,uintptr_t* out,int){
+            if(stage==1)return 0;
+            *out=71;return 1;
+        };
+        mock.ui.get_text=[](uintptr_t,char* buf,size_t n)->size_t{
+            if(buf && n>=6)strcpy_s(buf,n,"BOSS1");
+            return 6;
+        };
+        mock.ui.compute_screen_rect=[](uintptr_t,float* x,float* y,float* w,float* h){
+            *x=400;*y=10;*w=stage?350.f:600.f;*h=22;return 1;
+        };
+        Probe fight;PluginSDK_AttachHost(&fight,&mock,".");
+        fight.area=areaId;fight.begin(0,true);
+        CHECK(fight.running && fight.bossRun && fight.roster.size()==2 && fight.uiCount==1);
+        CHECK(fight.uiData.find("BOSS1\t1\t400\t10\t600\t22")!=std::string::npos);
+        stage=1;
+        for(int i=0;i<5;++i)fight.tick(fight.next);
+        CHECK(fight.running && fight.uiData.find("no_match")!=std::string::npos);
+        stage=2;fight.tick(fight.next);
+        CHECK(fight.roster.size()==4 && fight.roster.contains(121) && !fight.candidate);
+        CHECK(fight.data.find("1200\t0\t121\t1")!=std::string::npos);
+        CHECK(fight.uiData.find("1200\t")!=std::string::npos && fight.uiData.find("\t350\t22")!=std::string::npos);
+        fight.tick(fight.start+std::chrono::seconds(90));CHECK(!fight.running && !watched);
+        fight.save();CHECK(fight.saved.find(" and BossUI-")!=std::string::npos);
+        std::cout<<"PASS - native bar samples, simultaneous uniques, phase gap, new IDs and paired save\n";
+    }
     auto ig=ImGui::CreateContext();
     auto& io=ImGui::GetIO();io.IniFilename=nullptr;io.DisplaySize={1920,1080};
     unsigned char* pixels=nullptr; int w,h;
@@ -322,8 +360,12 @@ int main(int argc,char** argv) {
         auto render=[&]{test.paint(dl,enemy,st,400,400,1,true);};
         int start=dl->VtxBuffer.Size;
         render();CHECK(dl->VtxBuffer.Size==start && !test.opt.needDecay());
-        st.icons={{"withered",4,5,1}};
+        st.icons={{"soulrend",1,1,0},{"withered",4,5,1}};
+        test.opt.limit=1;test.opt.effects={2,{}};
+        render();CHECK(dl->VtxBuffer.Size==start);
+        test.opt.effects.toggle("withered");
         render();CHECK(dl->VtxBuffer.Size>start);
+        st.icons.erase(st.icons.begin());test.opt.effects={};test.opt.limit=5;
         float y=dl->VtxBuffer[start].pos.y;
         for(int offset:{-30,55}) {
             test.opt.debuffOffset=offset;
@@ -372,11 +414,14 @@ int main(int argc,char** argv) {
         auto tmp=std::filesystem::temp_directory_path()/("AHB-settings-"+std::to_string(GetCurrentProcessId()));
         CHECK(std::filesystem::create_directory(tmp));
         test.opt.bar=true;test.opt.marker=true;test.opt.autoReserve=false;test.opt.reservedPct=66.25f;
+        test.opt.effects={2,{"withered","curse_chaos_weakness"}};
         test.opt.panels={false,true,false,true,false,true};
         test.opt.iconSize=36;test.opt.iconGap=0;test.opt.showDps=false;test.opt.right=400;test.opt.dpsSeconds=7;test.opt.dpsTenths=9;test.opt.dpsIdleSeconds=3;test.settings(tmp,true);
         bars::Overlay restored;restored.settings(tmp,false);
         CHECK(!restored.opt.autoReserve && restored.opt.reservedPct==66.25f);
         CHECK(restored.opt.panels==test.opt.panels);
+        CHECK(restored.opt.effects.mode==2 && restored.opt.effects.exceptions==test.opt.effects.exceptions);
+        CHECK(restored.opt.effects.allows("withered",false) && !restored.opt.effects.allows("soulrend",false));
         CHECK(restored.opt.dpsSeconds==7 && restored.opt.dpsTenths==9 && restored.opt.dpsIdleSeconds==3);
         CHECK(restored.opt.iconSize==36 && restored.opt.iconGap==0 && !restored.opt.showDps && restored.opt.right==400);
         CHECK(restored.opt.bar && restored.opt.marker && !restored.opt.coverage && restored.profiles.cull);
@@ -387,6 +432,7 @@ int main(int argc,char** argv) {
         std::filesystem::resize_file(path,window+4);
         restored.settings(tmp,false);
         CHECK(restored.opt.panels==bars::PanelOptions{});
+        CHECK(restored.opt.effects.mode==0 && restored.opt.effects.exceptions.empty());
         CHECK(restored.opt.dpsTenths==9 && restored.opt.dpsIdleSeconds==5);
         std::filesystem::resize_file(path,window+2);
         restored.settings(tmp,false);
@@ -509,7 +555,19 @@ int main(int argc,char** argv) {
         // POEFixer may reorder cells when it updates the local icon catalog.
         CHECK(atlas.view && atlas.cells.contains("soulrend") && atlas.cells.contains("withered"));
         CHECK(atlas.cells.at("soulrend")!=atlas.cells.at("withered"));
-        std::cout<<"PASS - loaded local debuff atlas via D3D11 WARP\n";
+        CHECK(!atlas.buffs.empty() && atlas.rows.size()>atlas.buffs.size());
+        CHECK(!b.overlay.opt.effects.allows(*atlas.buffs.begin(),true));
+        ImGui::NewFrame();
+        ImGui::SetNextWindowSize({920,650});ImGui::Begin("Effects test");
+        strcpy_s(b.overlay.effectSearch,"TEMPORAL_CHAINS");
+        b.overlay.effectMenu();
+        CHECK(!b.overlay.matches.empty());
+        ImGui::End();ImGui::Render();
+        bool texture=false;
+        for(auto* list:ImGui::GetDrawData()->CmdLists)
+            for(auto& cmd:list->CmdBuffer)if(cmd.GetTexID()==(ImTextureID)(uintptr_t)atlas.view.Get())texture=true;
+        CHECK(texture);
+        std::cout<<"PASS - searchable effect checklist and local icon texture via D3D11 WARP\n";
         for(int file=2;file<argc;++file) {
             std::ifstream src(argv[file]); CHECK(src);
             std::string line,ms;

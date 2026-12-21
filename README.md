@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.6.9
+# Advanced Health Bars 0.7.0
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -6,9 +6,24 @@ A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts an
 
 Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and checks the pinned ExamplePlugin SDK archive, or accepts -Sdk pointing at its POEFixer directory. It runs synthetic tests before copying the DLL. In POEFixer, open Plugins > Plugin Manager > Add from GitHub and enter https://github.com/Tenneteu/poe_advancedHealthBars. If upgrading from DecayProbe, disable the old plugin first and back up its bars.ini and captures folder. Copy them into Plugins/poe_advancedHealthBars before enabling this build. Reload the DLL or restart the host. Enable Show health bars in Advanced Health Bars. Avoid double drawing by disabling the host's own enemy bars.
 
+## Effects
+
+Open **Effects** to search the local POEFixer icon catalog by English name or ID. Use the checkboxes to control which effects appear across all health bars and previews. **Enable all** and **Disable all** affect the entire catalog, even during a search. **Restore debuffs only** restores the previous selection defaults. The separate Decay indicator and diagnostic readings are unaffected. The maximum icon count applies after filtering.
+
+**Active on you** uses recent samples from the **You** bar, including effects you chose to hide. Keep that bar and icons enabled and visible. Entries without an icon in the catalog and internal trackers are excluded.
+
+## Boss phase diagnostics
+
+In the recorder, optionally enter the exact title shown on the native boss bar and click **Record boss phases** before the phase change. The recorder samples every 200 ms for up to 90 seconds, including gaps between phases. Stop after dealing damage to the transformed boss and click **Save Boss TSVs**. Two local files share a timestamp.
+
+- **Boss-** records unique enemies acquired within 250 grid units, including new phase IDs. Compare HP, shield, Decay, effects, targeting flags and component aliases. Aliases are comparable within one sample only.
+- **BossUI-** records visible boss control candidates, their text and screen rectangles. If named controls are absent, it samples a bounded set of upper-centre UI elements. This can include unrelated UI text. Review before sharing. A no_match sample means no candidate was found.
+
+The SDK does not provide a direct link between the native bar and an entity. UI candidates are unverified. Recording leaves bar selection and DPS grouping unchanged.
+
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.6.9`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.7.0`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
 
 ## Panels
 

@@ -30,6 +30,72 @@ static std::string normalized(std::string s) {
 }
 struct Candidate { uint32_t id; int hp,maxhp,rarity; float distance,x,y; std::string name,flags; };
 struct Probe final: Plugin {
+    bool bossRun=false;
+    char bossName[128]{};
+    std::string uiData;
+    int uiCount=0;
+    void sampleBossUi(const Snapshot& snap) {
+        const auto& ui=ctx()->Ui;
+        std::vector<std::pair<uintptr_t,std::string>> nodes;
+        std::unordered_set<uintptr_t> seen;
+        auto add=[&](uintptr_t addr,std::string path){
+            if(addr && nodes.size()<96 && seen.insert(addr).second)nodes.emplace_back(addr,std::move(path));
+        };
+        // Refresh from visible roots each sample. No UI addresses survive the frame.
+        auto search=[&](const char* text,UiMatchKind kind){
+            int index=0;
+            for(auto addr:ui.FindElements(0,text,kind,20,true,12)) {
+                std::string path=std::string(kind==UiMatchKind::StringId?"title":"boss")+std::to_string(index++);
+                add(addr,path);
+                if(kind==UiMatchKind::StringId) {
+                    auto parent=ui.Read(addr).ParentAddress;
+                    if(parent && ui.IsVisible(parent))add(parent,path+"/parent");
+                }
+            }
+        };
+        if(*bossName)search(bossName,UiMatchKind::StringId);
+        search("boss",UiMatchKind::ControlNamePrefix);
+        // Fallback for unnamed bars. Restrict discovery to the upper centre of the game.
+        if(nodes.empty() && snap.ScreenWidth>0 && snap.ScreenHeight>0) {
+            std::vector<uintptr_t> queue;
+            if(auto root=ui.GetGameUiRoot())queue.push_back(root);
+            for(size_t i=0;i<queue.size() && queue.size()<512;++i) {
+                for(auto child:ui.GetChildren(queue[i])) {
+                    if(child && ui.IsVisible(child))queue.push_back(child);
+                    if(queue.size()>=512)break;
+                }
+            }
+            auto rects=ui.ComputeScreenRects(queue);
+            for(size_t i=0;i<rects.size();++i) {
+                auto r=rects[i];
+                if(r.ok && r.y>=-5 && r.y<snap.ScreenHeight*.12f && r.h>0 && r.h<snap.ScreenHeight*.12f &&
+                   r.w>snap.ScreenWidth*.055f && r.w<snap.ScreenWidth*.65f &&
+                   std::abs(r.x+r.w/2-snap.ScreenWidth*.5f)<snap.ScreenWidth*.21f)
+                    add(queue[i],"top"+std::to_string(i));
+            }
+        }
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        uiCount=0;
+        auto prefix=[&](){out<<elapsed<<'\t'<<snap.ScreenWidth<<'\t'<<snap.ScreenHeight<<'\t'<<snap.IsPaused<<'\t';};
+        for(size_t i=0;i<nodes.size();++i) {
+            auto [addr,path]=nodes[i];
+            float x=0,y=0,w=0,h=0;
+            bool valid=ui.ComputeScreenRect(addr,x,y,w,h);
+            prefix();
+            out<<path<<'\t'<<clean(ui.GetControlName(addr).substr(0,96))<<'\t'
+               <<clean(ui.GetText(addr).substr(0,128))<<'\t'<<valid<<'\t'<<x<<'\t'<<y<<'\t'<<w<<'\t'<<h<<'\n';
+            ++uiCount;
+            if(std::count(path.begin(),path.end(),'/')>=5 || nodes.size()>=96)continue;
+            int k=0;
+            for(auto child:ui.GetChildren(addr)) {
+                if(child && ui.IsVisible(child))add(child,path+"/"+std::to_string(k));
+                if(++k>=64)break;
+            }
+        }
+        if(!uiCount){prefix();out<<"no_match\n";}
+        uiData+=out.str();
+    }
     bool groupMode=false,groupRun=false;
     std::set<uint32_t> roster;
     std::string groupSummary;
@@ -81,14 +147,17 @@ struct Probe final: Plugin {
         owned=running=false; state=reason;
     }
     void OnDisable() override { stop("Disabled"); overlay.clear(); overlay.atlas={}; }
-    void begin(uint32_t target) {
+    void begin(uint32_t target,bool boss=false) {
         if(running || !data.empty()) return;
         if(!ctx()->Game.IsInGame() || ctx()->Game.GetAreaChangeCounter()!=area) {
             state="Area changed. Refresh the list."; return;
         }
         id=target;
         meter={}; currentPool=-1;
-        groupRun=groupMode && id;
+        bossRun=boss;
+        groupRun=bossRun || (groupMode && id);
+        uiCount=0;
+        uiData=bossRun?"ms\twidth\theight\tpaused\tpath\tcontrol\ttext\trect_valid\tx\ty\tw\th\n":"";
         roster.clear();groupSummary.clear();candidate=0;lostFrames=0;
         owned=id && !groupRun && !ctx()->Entities.IsWatched(id);
         if(owned) ctx()->Entities.Watch(id);
@@ -106,7 +175,16 @@ struct Probe final: Plugin {
         if(snap.AreaChangeCounter!=area) return stop("Area changed");
         std::map<uint32_t,const Entity*> byId;
         for(auto& e:snap.Entities) if(e.Id && e.IsValid) byId.emplace(e.Id,&e);
-        if(roster.empty()) {
+        if(bossRun) {
+            sampleBossUi(snap);
+            for(auto& [key,ptr]:byId) {
+                auto& e=*ptr;
+                if(e.EntityState==EntityState::MonsterFriendly || !bars::positioned(e))continue;
+                if(e.Rarity!=3 && e.EntitySubtype!=EntitySubtype::PinnacleBoss)continue;
+                if(std::hypot(e.GridPositionX-snap.Player.GridPositionX,e.GridPositionY-snap.Player.GridPositionY)<=250)
+                    roster.insert(key);
+            }
+        } else if(roster.empty()) {
             if(!byId.contains(id)) return stop("Target lost before first sample");
             auto& anchor=*byId.at(id);
             roster.insert(id);
@@ -118,7 +196,7 @@ struct Probe final: Plugin {
                 if(nearby && ((e.Path==anchor.Path && e.MaxHP==anchor.MaxHP) || sameWorld))roster.insert(key);
             }
         }
-        // Freeze IDs at acquisition, even if they split, die or leave the snapshot.
+        // Normal groups freeze at acquisition. Boss runs also retain new phase IDs.
         // Per-snapshot aliases preserve equality without storing host addresses.
         std::map<uintptr_t,int> aliases;
         auto alias=[&](uintptr_t address){
@@ -136,7 +214,7 @@ struct Probe final: Plugin {
             auto& a=flags[key];
             if(e.Components.Targetable)a=ctx()->Components.ReadTargetable(e.Components.Targetable);
             if(!bars::eligible(e) || (a.Valid && a.HiddenFromPlayer))continue;
-            if(!candidate || bars::priority(e,a)>bars::priority(*byId.at(candidate),flags.at(candidate))) candidate=key;
+            if(!bossRun && (!candidate || bars::priority(e,a)>bars::priority(*byId.at(candidate),flags.at(candidate)))) candidate=key;
         }
         for(auto key:roster) {
             stream<<elapsed<<'\t'<<id<<'\t'<<key<<'\t';
@@ -165,16 +243,16 @@ struct Probe final: Plugin {
         }
         groupSummary=summary.str();
         auto chunk=stream.str();
-        if(data.size()+chunk.size()>32*1024*1024)return stop("32 MiB limit reached");
+        if(data.size()+uiData.size()+chunk.size()>32*1024*1024)return stop("32 MiB limit reached");
         data+=chunk;++count;
         lostFrames=alive?0:lostFrames+1;
-        if(lostFrames>=3)stop("Group gone");
+        if(!bossRun && lostFrames>=3)stop("Group gone");
     }
     void tick(Clock::time_point now) {
         if(!running || now<next) return;
-        next=now+std::chrono::milliseconds(groupRun?100:id?25:100);
+        next=now+std::chrono::milliseconds(bossRun?200:groupRun?100:id?25:100);
         elapsed=std::chrono::duration_cast<std::chrono::milliseconds>(now-start).count();
-        if(elapsed>=45000) return stop("45 seconds complete");
+        if(elapsed>=(bossRun?90000:45000)) return stop(bossRun?"90 seconds complete":"45 seconds complete");
         if(!ctx()->Game.IsInGame() || area!=ctx()->Game.GetAreaChangeCounter()) return stop("Area changed");
         if(groupRun)return sampleGroup();
         ComponentAddresses comp{};
@@ -253,10 +331,17 @@ struct Probe final: Plugin {
             if(dir.empty()) { saved="No plugin directory supplied"; return; }
             dir/="captures";
             std::filesystem::create_directories(dir);
-            auto file=(groupRun?"Group-":"Decay-")+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+            auto file=(bossRun?"Boss-":groupRun?"Group-":"Decay-")+std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
                 std::chrono::system_clock::now().time_since_epoch()).count())+".tsv";
             std::ofstream out(dir/file,std::ios::binary);
             out<<data; out.close();
+            if(bossRun && out) {
+                auto uiFile="BossUI-"+file.substr(5);
+                std::ofstream uiOut(dir/uiFile,std::ios::binary);
+                uiOut<<uiData;uiOut.close();
+                saved=uiOut?"Saved captures/"+file+" and "+uiFile:"Entity file saved. UI file write failed.";
+                return;
+            }
             saved=out ? "Saved to captures/"+file : "Write failed. Check folder permissions.";
         } catch(...) { saved="Cannot create capture. Check folder permissions."; }
     }
@@ -271,7 +356,9 @@ struct Probe final: Plugin {
         ImGui::SetNextWindowBgAlpha(0.82f);
         if(ImGui::Begin("##poe_advancedHealthBarsLive",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoInputs|
                        ImGuiWindowFlags_AlwaysAutoResize|ImGuiWindowFlags_NoSavedSettings)) {
-            if(groupRun) {
+            if(bossRun) {
+                ImGui::Text("BOSS   %.1fs / 90s    %zu IDs    %d UI nodes",elapsed/1000.,roster.size(),uiCount);
+            } else if(groupRun) {
                 ImGui::TextColored({0.77f,0.64f,1,1},"GROUP    %.1fs / 45s    * preferred",elapsed/1000.);
                 ImGui::TextUnformatted(groupSummary.c_str());
             } else {
@@ -291,7 +378,7 @@ struct Probe final: Plugin {
         if(!HostCompatible()) { ImGui::TextUnformatted("Incompatible host SDK"); return; }
         auto now=Clock::now();
         tick(now);
-        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.6.9");
+        ImGui::TextColored({0.77f,0.64f,1,1},"ADVANCED HEALTH BARS    /    0.7.0");
         overlay.menu(ctx(),DirectoryPath());
         ImGui::TextUnformatted("Diagnostic recorder");
         if(id && !data.empty() && !groupRun) {
@@ -309,6 +396,10 @@ struct Probe final: Plugin {
         ImGui::Checkbox("Show recording status in game",&hud);
         if(data.empty()) {
             if(now>=refresh) { scan(); refresh=now+std::chrono::seconds(1); }
+            ImGui::InputTextWithHint("##bossTitle","Optional exact boss name from top bar",bossName,sizeof(bossName));
+            ImGui::SameLine();
+            if(ImGui::Button("Record boss phases")){begin(0,true);return;}
+            ImGui::TextDisabled("90 s / nearby uniques and top UI candidates. No target selection needed.");
             ImGui::Checkbox("Record overlapping group",&groupMode);
             if(groupMode) ImGui::TextWrapped("Click one matching row before attacking. Follow the initial IDs for 45 s. * marks a candidate only. Stop and save Group TSV.");
             else {
@@ -340,12 +431,12 @@ struct Probe final: Plugin {
         if(running) {
             if(ImGui::Button("Stop recording")) stop("Stopped");
         } else {
-            if(ImGui::Button(groupRun?"Save Group TSV":"Save TSV")) save();
+            if(ImGui::Button(bossRun?"Save Boss TSVs":groupRun?"Save Group TSV":"Save TSV")) save();
             ImGui::SameLine();
             if(ImGui::Button("Discard and reset")) ImGui::OpenPopup("Clear recording?");
             if(ImGui::BeginPopup("Clear recording?")) {
                 if(ImGui::Button("Clear in-memory recording")) {
-                    data.clear(); saved.clear(); count=0; elapsed=0; refresh={};
+                    data.clear(); uiData.clear(); saved.clear(); count=0; elapsed=0; refresh={};
                     state="Ready"; ImGui::CloseCurrentPopup();
                 }
                 ImGui::EndPopup();
@@ -353,7 +444,8 @@ struct Probe final: Plugin {
             ImGui::TextUnformatted(saved.c_str());
         }
         if(groupRun) {
-            ImGui::Text("Group anchored on #%u   %zu IDs   * preferred",id,roster.size());
+            if(bossRun)ImGui::Text("Boss phases   %zu IDs   %d UI candidates in last sample",roster.size(),uiCount);
+            else ImGui::Text("Group anchored on #%u   %zu IDs   * preferred",id,roster.size());
             ImGui::TextUnformatted(groupSummary.c_str());
             return;
         }
@@ -373,6 +465,6 @@ struct Probe final: Plugin {
 };
 extern "C" PLUGIN_API Plugin* CreatePlugin() { return new Probe; }
 extern "C" PLUGIN_API void DestroyPlugin(Plugin* p) { delete p; }
-POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","0.6.9","Local",
+POEFIXER_PLUGIN_INFO("poe_advancedHealthBars","Advanced Health Bars","0.7.0","Local",
     "Enemy health bars, debuffs, estimated Decay coverage and the Soulrend recorder.")
 

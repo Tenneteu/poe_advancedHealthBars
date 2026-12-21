@@ -1,5 +1,7 @@
 #pragma once
 #include <iomanip>
+#include <shlwapi.h>
+#pragma comment(lib,"shlwapi.lib")
 #include <deque>
 #include <utility>
 #include <d3d11.h>
@@ -22,7 +24,36 @@ using namespace PluginSDK;
 using namespace std::chrono_literals;
 namespace fs=std::filesystem;
 constexpr int decayKey=27463;
+struct EffectFilter {
+    int mode=0; // 0 debuffs by default, 1 all, 2 none
+    std::unordered_set<std::string> exceptions;
+    bool allows(const std::string& id,bool buff) const {
+        return (mode==1 || (!mode && !buff)) != (!exceptions.empty() && exceptions.contains(id));
+    }
+    void toggle(const std::string& id) {
+        if(!exceptions.erase(id))exceptions.insert(id);
+    }
+    void save(std::ostream& out) const {
+        out<<"\nEffects "<<mode<<' '<<exceptions.size();
+        for(auto& id:exceptions)out<<' '<<std::quoted(id);
+    }
+    void load(std::istream& in) {
+        std::string key,id;int m,count;
+        EffectFilter tmp;
+        if(!(in>>key>>m>>count) || key!="Effects" || m<0 || m>2 || count<0 || count>16000)return;
+        tmp.mode=m;
+        while(count-->0) {
+            if(!(in>>std::quoted(id)) || id.empty() || id.size()>512)return;
+            tmp.exceptions.insert(id);
+        }
+        *this=std::move(tmp);
+    }
+};
+inline int rankOf(const std::string& n);
 struct Atlas {
+    struct Entry { std::string id,name; int cell; bool buff; };
+    std::vector<Entry> rows;
+    std::unordered_set<std::string> buffs;
     ID3D11Device* attempted=nullptr;
     ComPtr<ID3D11ShaderResourceView> view;
     std::unordered_map<std::string,int> cells;
@@ -30,7 +61,7 @@ struct Atlas {
     void load(void* raw,fs::path dir) {
         auto device=static_cast<ID3D11Device*>(raw);
         if(!device || attempted==device) return;
-        attempted=device; view.Reset(); cells.clear();
+        attempted=device; view.Reset(); cells.clear();rows.clear();buffs.clear();
         struct Apartment {
             HRESULT hr=RoInitialize(RO_INIT_MULTITHREADED);
             ~Apartment(){if(SUCCEEDED(hr))RoUninitialize();}
@@ -59,9 +90,21 @@ struct Atlas {
             for(auto item:catalog.GetNamedArray(L"entries")) {
                 auto obj=item.GetObject();
                 auto cell=obj.GetNamedNumber(L"cell",-1);
-                if(cell>=0 && cell<w*h/4096 && obj.GetNamedString(L"tab",L"")==L"debuff")
-                    cells.emplace(winrt::to_string(obj.GetNamedString(L"id")),int(cell));
+                auto type=obj.GetNamedString(L"tab",L"");
+                if(type!=L"debuff" && type!=L"buff")continue;
+                auto id=winrt::to_string(obj.GetNamedString(L"id"));
+                if(id=="decay_tracker" || id=="decay_gain" || id.empty())continue;
+                if((cell<0 || cell>=w*h/4096) && rankOf(id)==5)continue;
+                int index=cell>=0 && cell<w*h/4096?int(cell):-1;
+                if(index>=0 && !cells.emplace(id,index).second)continue;
+                auto name=obj.HasKey(L"names")?winrt::to_string(obj.GetNamedObject(L"names").GetNamedString(L"en",L"")):"";
+                if(type==L"buff")buffs.insert(id);
+                rows.push_back({id,name.empty()?id:name,index,type==L"buff"});
             }
+            std::sort(rows.begin(),rows.end(),[](auto& a,auto& b){
+                return std::tie(a.name,a.id)<std::tie(b.name,b.id);
+            });
+            if(rows.empty())return;
             D3D11_TEXTURE2D_DESC desc{};
             desc.Width=w; desc.Height=h; desc.MipLevels=desc.ArraySize=desc.SampleDesc.Count=1;
             desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; desc.Usage=D3D11_USAGE_IMMUTABLE;
@@ -453,6 +496,7 @@ struct PanelFilter {
 
 struct Options {
     PanelOptions panels;
+    EffectFilter effects;
     int iconSize=22,iconGap=2;
     float iconPixels(float k) const {return std::round(iconSize*k);}
     float gapPixels(float k) const {return std::round(iconGap*k);}
@@ -546,6 +590,67 @@ struct Overlay {
     Vital selfHealth{};
     char filter[512]{},member[128]{};
     Atlas atlas;
+    char effectSearch[128]{};
+    int effectType=0;
+    bool activeOnly=false;
+    uint32_t playerId=0;
+    std::vector<const Atlas::Entry*> matches;
+    bool effectMenu() {
+        auto& f=opt.effects;
+        bool changed=false;
+        ImGui::TextDisabled("Choose icons for all health bars. Changes affect the overlay only.");
+        if(!atlas.view || atlas.rows.empty()){ImGui::TextDisabled("Waiting for the POEFixer icon catalog.");return false;}
+        if(ImGui::Button("Enable all")) {f={1,{}};changed=true;}
+        ImGui::SameLine();
+        if(ImGui::Button("Disable all")) {f={2,{}};changed=true;}
+        ImGui::SameLine();
+        if(ImGui::Button("Restore debuffs only")) {f={};changed=true;}
+        ImGui::SameLine();ImGui::TextDisabled("Applies to the full catalog");
+        ImGui::SetNextItemWidth(260);
+        ImGui::InputTextWithHint("##effectSearch","Search name or ID",effectSearch,sizeof(effectSearch));
+        ImGui::SameLine();ImGui::SetNextItemWidth(130);
+        ImGui::Combo("##effectType",&effectType,"All types\0Buffs\0Debuffs\0");
+        ImGui::SameLine();ImGui::Checkbox("Active on you",&activeOnly);
+        auto self=cache.find(playerId);
+        auto active=[&](auto& id){
+            return playerId && self!=cache.end() && Clock::now()-self->second.sampled<1s &&
+                std::any_of(self->second.icons.begin(),self->second.icons.end(),[&](auto& e){return e.name==id;});
+        };
+        matches.clear();
+        for(auto& row:atlas.rows) {
+            if(effectType && effectType!=(row.buff?1:2))continue;
+            if(activeOnly && !active(row.id))continue;
+            if(*effectSearch && !StrStrIA(row.id.c_str(),effectSearch) && !StrStrIA(row.name.c_str(),effectSearch))continue;
+            matches.push_back(&row);
+        }
+        ImGui::TextDisabled("%d matches    /    Max icons per bar: %d",int(matches.size()),opt.limit);
+        if(!opt.showIcons())ImGui::TextDisabled("Enable icons under Debuffs & Soulrend to display your selection.");
+        if(activeOnly && matches.empty())ImGui::TextDisabled("No matching effects sampled. Keep your You bar and icons visible.");
+        if(ImGui::BeginChild("Effect list",{0,330},ImGuiChildFlags_Borders)) {
+            ImGuiListClipper clip;
+            clip.Begin(int(matches.size()));
+            while(clip.Step())for(int i=clip.DisplayStart;i<clip.DisplayEnd;++i) {
+                auto& row=*matches[i];
+                ImGui::PushID(row.id.c_str());
+                bool on=f.allows(row.id,row.buff);
+                ImGui::BeginGroup();
+                if(ImGui::Checkbox("##enabled",&on)){f.toggle(row.id);changed=true;}
+                ImGui::SameLine();
+                if(row.cell>=0) {
+                    unsigned x=64*(row.cell%(atlas.w/64)),y=64*(row.cell/(atlas.w/64));
+                    ImGui::Image((ImTextureID)(uintptr_t)atlas.view.Get(),{32,32},
+                        {(x+.5f)/atlas.w,(y+.5f)/atlas.h},{(x+63.5f)/atlas.w,(y+63.5f)/atlas.h});
+                } else ImGui::Dummy({32,32});
+                ImGui::SameLine();ImGui::BeginGroup();
+                ImGui::TextUnformatted(row.name.c_str());ImGui::SameLine();
+                ImGui::TextColored(row.buff?ImVec4(.4f,.9f,.65f,1):ImVec4(1,.65f,.4f,1),"%s%s",row.buff?"Buff":"Debuff",active(row.id)?"  /  Active on you":"");
+                ImGui::TextDisabled("%s",row.id.c_str());
+                ImGui::EndGroup();ImGui::EndGroup();ImGui::PopID();
+            }
+        }
+        ImGui::EndChild();
+        return changed;
+    }
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
     void clear() { panelSignal.set(false);panelFilter={};resetMeter();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
@@ -567,6 +672,7 @@ struct Overlay {
                <<"\nDPS "<<opt.showDps<<' '<<opt.right<<' '<<opt.bottom<<' '<<opt.dpsFont<<' '<<opt.dpsSeconds<<' '<<opt.dpsTenths<<' '<<opt.dpsIdleSeconds;
             auto& p=opt.panels;
             out<<"\nPanels "<<p.ritual<<' '<<p.stash<<' '<<p.vendor<<' '<<p.inventory<<' '<<p.tree<<' '<<p.atlas;
+            opt.effects.save(out);
         } else {
             Options v;
             std::ifstream in(file);
@@ -615,7 +721,10 @@ struct Overlay {
                     }
                     PanelOptions p;
                     if(in>>key && key=="Panels" && in>>p.ritual>>p.stash>>p.vendor>>p.inventory>>p.tree>>p.atlas)
+                    {
                         opt.panels=p;
+                        opt.effects.load(in);
+                    }
                 }
                 else for(auto& g:profiles.groups){g.offset=opt.offset-Style::legacyDefault;g.damaged=opt.damaged;}
             }
@@ -714,7 +823,13 @@ struct Overlay {
         }
         float icon=opt.iconPixels(k),gap=opt.gapPixels(k);
         float iconScale=icon/22.f;
-        int n=opt.showIcons() ? std::min(int(s.icons.size()),opt.limit) : 0;
+        const Effect* shown[8];
+        int n=0;
+        if(opt.showIcons())for(auto& effect:s.icons) {
+            if(!opt.effects.allows(effect.name,atlas.buffs.contains(effect.name)))continue;
+            shown[n++]=&effect;
+            if(n>=opt.limit || n==8)break;
+        }
         bool badge=(stylePreview || !opt.debuffsOnly) && opt.decay && (s.decay>=0 || s.tracker);
         float badgeW=0;
         if(badge) {
@@ -731,7 +846,7 @@ struct Overlay {
             left+=badgeW+gap;
         }
         for(int i=0;i<n;++i,left+=icon+gap) {
-            auto& b=s.icons[i];
+            auto& b=*shown[i];
             dl->AddRectFilled({left-1,up-1},{left+icon+1,bottom+1},ink);
             auto it=atlas.cells.find(b.name);
             bool image=atlas.view && it!=atlas.cells.end();
@@ -788,6 +903,7 @@ struct Overlay {
             meter.sample(snap.Entities,now,snap.IsPaused,opt.dpsSeconds,opt.dpsTenths,opt.dpsIdleSeconds);
             drawMeter(ImGui::GetMainViewport());
         } else resetMeter();
+        playerId=snap.Player.Id;
         bool hidePanels=panelFilter.hide(ctx,opt.panels,snap.IsSkillTreeVisible,now);
         panelSignal.set(hidePanels);
         if(hidePanels) {
@@ -1161,6 +1277,11 @@ struct Overlay {
         bool clicked=preview();
         if(ImGui::BeginTabBar("Health bar settings")) {
             if(ImGui::BeginTabItem("Appearance",nullptr,clicked?ImGuiTabItemFlags_SetSelected:0)) {changed|=appearance();ImGui::EndTabItem();}
+            if(ImGui::BeginTabItem("Effects")) {
+                atlas.load(ctx->D3DDevice,dir);
+                changed|=effectMenu();
+                ImGui::EndTabItem();
+            }
             if(ImGui::BeginTabItem("Panels")) {
                 auto& p=opt.panels;
                 ImGui::TextUnformatted("Hide health bars, debuffs and Decay while these panels are open");
