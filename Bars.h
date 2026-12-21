@@ -563,6 +563,22 @@ struct PanelSignal {
     }
 };
 
+struct BarItem { const Entity* e; float x,y; int group; };
+inline std::wstring_view basePath(const Entity& e) {
+    std::wstring_view path=e.Path;
+    return path.substr(0,path.find(L'@'));
+}
+// Doryani and the suit have independent life and Decay. Suppress only the
+// rider's drawing while mounted or while the two bar rows still intersect.
+inline bool behindMech(const BarItem& rider,const BarItem& suit,float width,float height) {
+    if(rider.group!=3 || suit.group!=3 ||
+       basePath(*rider.e)!=L"Metadata/Monsters/Doryani/DoryaniInThePast/DoryaniPastMap" ||
+       basePath(*suit.e)!=L"Metadata/Monsters/DoryaniMechSuit/DoryaniMechMap")return false;
+    float distance=std::hypot(rider.e->GridPositionX-suit.e->GridPositionX,
+                              rider.e->GridPositionY-suit.e->GridPositionY);
+    return distance<=3 || (distance<18 && std::abs(rider.x-suit.x)<width && std::abs(rider.y-suit.y)<height);
+}
+
 struct Overlay {
     PanelSignal panelSignal;
     Options opt;
@@ -913,7 +929,7 @@ struct Overlay {
         if(opt.showIcons()) atlas.load(ctx->D3DDevice,dir);
         ++frame;
         float k=barScale();
-        struct Item { const Entity* e; float x,y; int group; };
+        using Item=BarItem;
         std::vector<Item> list;
         std::map<decltype(groupKey(snap.Player)),size_t> groups;
         std::unordered_set<uint32_t> ids;
@@ -979,6 +995,21 @@ struct Overlay {
                 std::clamp(float(snap.Vitals.CurrentMP)/snap.Vitals.MaxMP,0.f,1.f):-1.f;
             anim.step(profiles,item.x,item.y-profiles.groups[item.group].screenOffset(k),
                       std::clamp(float(e.CurrentHP)/e.MaxHP,0.f,1.f),dt);
+        }
+        if(opt.merge && list.size()>1) {
+            for(auto& rider:list) {
+                if(rider.group!=3 || basePath(*rider.e)!=L"Metadata/Monsters/Doryani/DoryaniInThePast/DoryaniPastMap")continue;
+                const auto& g=profiles.groups[3];
+                for(auto& suit:list) {
+                    if(!behindMech(rider,suit,(g.width+4)*k,(g.height+opt.iconSize+16)*k))continue;
+                    auto& state=cache.at(rider.e->Id);
+                    state.last.Id=0; // Do not fade the suppressed row over the suit.
+                    rider.group=-1;
+                    ++overlaps;
+                    break;
+                }
+            }
+            std::erase_if(list,[](const Item& item){return item.group<0;});
         }
         std::sort(list.begin(),list.end(),[&](const Item& a,const Item& b){
             auto aa=cache.at(a.e->Id).sampled,bb=cache.at(b.e->Id).sampled;
@@ -1206,6 +1237,7 @@ struct Overlay {
             changed|=colour("Trail colour",p.trailColor);
             changed|=ImGui::Checkbox("Fade in and out",&p.fade);
             changed|=ImGui::Checkbox("Merge duplicate health bars",&opt.merge);
+            if(ImGui::IsItemHovered())ImGui::SetTooltip("Also shows only the mech while Doryani and the mech overlap. Their stats stay separate.");
             changed|=ImGui::Checkbox("Refresh render positions each frame",&opt.live);
             changed|=ImGui::Checkbox("Predict motion between updates",&opt.predict);
             ImGui::TableNextColumn();ImGui::SeparatorText("Size and text");

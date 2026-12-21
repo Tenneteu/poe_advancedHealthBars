@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.7.0
+# Advanced Health Bars 0.7.1
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -12,6 +12,10 @@ Open **Effects** to search the local POEFixer icon catalog by English name or ID
 
 **Active on you** uses recent samples from the **You** bar, including effects you chose to hide. Keep that bar and icons enabled and visible. Entries without an icon in the catalog and internal trackers are excluded.
 
+## Doryani’s Triumph
+
+With **Merge duplicate health bars** enabled, the map encounter shows the mech's bar while Doryani is mounted. Both bars appear once the parts separate and their rows clear each other. Each keeps its own health, shield, Decay and effects. The rule only changes rendering for this specific pair of monster paths. DPS tracking and the boss recorder continue to see both entities.
+
 ## Boss phase diagnostics
 
 In the recorder, optionally enter the exact title shown on the native boss bar and click **Record boss phases** before the phase change. The recorder samples every 200 ms for up to 90 seconds, including gaps between phases. Stop after dealing damage to the transformed boss and click **Save Boss TSVs**. Two local files share a timestamp.
@@ -23,7 +27,7 @@ The SDK does not provide a direct link between the native bar and an entity. UI 
 
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.7.0`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.7.1`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
 
 ## Panels
 

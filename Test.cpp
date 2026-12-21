@@ -6,6 +6,23 @@ static int value=10, areaId=4, watched=0, exists=1;
 int main(int argc,char** argv) {
     HostAbi host{};
     {
+        Entity a{},b{};
+        a.Path=L"Metadata/Monsters/Doryani/DoryaniInThePast/DoryaniPastMap@79";
+        b.Path=L"Metadata/Monsters/DoryaniMechSuit/DoryaniMechMap@79";
+        bars::BarItem rider{&a,500,500,3},suit{&b,500,580,3};
+        a.GridPositionX=517.884155f;a.GridPositionY=2036.09375f;
+        b.GridPositionX=517.5f;b.GridPositionY=2035.5f;
+        auto hidden=[&]{return bars::behindMech(rider,suit,200,60);};
+        CHECK(hidden() && !bars::behindMech(suit,rider,200,60));
+        a.GridPositionX+=8;CHECK(!hidden());
+        suit.y=505;CHECK(hidden());
+        suit.x=720;CHECK(!hidden());
+        suit.x=500;a.GridPositionX+=86;CHECK(!hidden());
+        a.GridPositionX=b.GridPositionX;CHECK(hidden());
+        b.Path=L"Metadata/Monsters/Other";CHECK(!hidden());
+        std::cout<<"PASS - Doryani mounted, separating, split, rejoined and unrelated unique\n";
+    }
+    {
         using namespace std::chrono_literals;
         bars::DamageMeter meter;
         std::vector<Entity> enemies(6);
