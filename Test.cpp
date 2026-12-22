@@ -225,6 +225,28 @@ int main(int argc,char** argv) {
         p.inventory=false;panel=3;CHECK(hidden());p.atlas=false;CHECK(!hidden());
         std::cout<<"PASS - panel toggles and backpack precedence\n";
     }
+    static int skills=0;
+    host.ui_find_elements=[](uintptr_t,const char* text,int kind,int,int visible,uintptr_t* out,int cap){
+        if(!skills || !visible || !cap)return 0;
+        if(skills<=3 && kind==PSDK_UI_MATCH_STRING_ID && std::string_view(text)==(skills==2?"ATLAS SKILLS":"Atlas Skills")){
+            out[0]=555;return 1;
+        }
+        if(skills>=4 && kind==PSDK_UI_MATCH_CONTROL_NAME_PREFIX && std::string_view(text)=="atlas_"){
+            out[0]=556;return 1;
+        }
+        return 0;
+    };
+    host.ui_get_control_name=[](uintptr_t,char* buf,size_t cap)->size_t{
+        const char* text=skills==4?"atlas_passive_tree_panel":"atlas_skills_button";
+        if(buf && cap>strlen(text))strcpy_s(buf,cap,text);
+        return strlen(text);
+    };
+    host.game.get_screen_size=[](float* w,float* h){*w=3440;*h=1440;};
+    host.compute_screen_rects=[](const uintptr_t*,int n,PsdkScreenRectAbi* out){
+        if(!n)return 0;
+        out[0].ok=1;out[0].x=skills==3?50:1620;out[0].y=20;out[0].w=200;out[0].h=40;
+        return 1;
+    };
     host.game.is_in_game=[](){return 1;};
     static bool treeOpen=false,gamePaused=false;
     host.game.get_snapshot=[](SnapshotAbi* a){a->is_skill_tree_visible=treeOpen;a->is_paused=gamePaused;a->area_change_counter=areaId; a->player_components.actor=1;};
@@ -498,6 +520,17 @@ int main(int argc,char** argv) {
         CloseHandle(h);return true;
     };
     CHECK(!signalled());
+    auto checkSkills=[&](int state){
+        skills=state;
+        for(int i=0;i<3;++i){b.overlay.panelFilter.next={};b.DrawUI();}
+        return signalled() && !b.overlay.visible && !b.overlay.meter.previous.groups.empty();
+    };
+    CHECK(checkSkills(1));CHECK(checkSkills(2));CHECK(checkSkills(4));
+    CHECK(!checkSkills(3) && !signalled());CHECK(!checkSkills(5) && !signalled());
+    b.overlay.opt.panels.atlas=false;CHECK(!checkSkills(1) && !signalled());
+    b.overlay.opt.panels.atlas=true;CHECK(checkSkills(1));
+    CHECK(!checkSkills(0) && !signalled() && b.overlay.visible==5);
+    std::cout<<"PASS - Atlas Skills heading, panel signal, HUD exclusions, settings and close\n";
     treeOpen=true;b.overlay.meter.clear();b.DrawUI();CHECK(signalled());
     CHECK(!b.overlay.visible && b.overlay.cache.empty() && !b.overlay.meter.previous.groups.empty());
     gamePaused=true;b.DrawUI();CHECK(b.overlay.meter.paused);

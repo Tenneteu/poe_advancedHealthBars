@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.7.1
+# Advanced Health Bars 0.7.2
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -27,11 +27,11 @@ The SDK does not provide a direct link between the native bar and an entity. UI 
 
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.7.1`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.7.2`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
 
 ## Panels
 
-In **Panels**, choose which windows hide all bars, debuffs and Decay. Ritual Favours, personal and guild stash, NPC vendor, standalone inventory, passive tree and Atlas are enabled by default. When a shop or stash opens the backpack, its own setting takes priority. Detection depends on the panel data POEFixer provides and polls at 150 ms intervals except for the passive tree, which uses the current snapshot.
+In **Panels**, choose which windows hide all bars, debuffs and Decay. Ritual Favours, personal and guild stash, NPC vendor, standalone inventory, passive tree and Atlas are enabled by default. The Atlas setting covers both the map and Atlas Skills. The latter checks visible panel controls and the top-centre English heading. Allow up to 450 ms for detection. Ground Effects (AHB) follows this signal when its follow option is enabled. When a shop or stash opens the backpack, its own setting takes priority. Detection depends on the panel data POEFixer provides and polls at 150 ms intervals except for the passive tree, which uses the current snapshot.
 
 The [Ground Effects fork](https://github.com/Tenneteu/poe_groundEffects) can follow these selections when both plugins are enabled in the same POEFixer instance. Only the current hide decision is shared through a Windows event scoped by process ID.
 

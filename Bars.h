@@ -459,10 +459,44 @@ struct PanelFilter {
     static bool open(const Inventory& inv) {
         return inv.Grid.Valid && inv.TotalBoxesX>0 && inv.TotalBoxesY>0;
     }
-    static bool check(const Context* ctx,const PanelOptions& p) {
+    unsigned atlasProbe=0;
+    static bool atlasSkills(const Context* ctx,unsigned probe) {
+        const auto& ui=ctx->Ui;
+        if(!ui.HasFindElements())return false;
+        // The Atlas map can be closed while the separate skill tree is visible.
+        // A HUD button or tooltip with the same caption is not the tree title.
+        if(probe<2) {
+            auto title=probe==0?"Atlas Skills":"ATLAS SKILLS";
+            auto nodes=ui.FindElements(0,title,UiMatchKind::StringId,12,true,4);
+            if(nodes.empty())return false;
+            auto screen=ctx->Game.GetScreenSize();
+            if(screen.Width<=0 || screen.Height<=0)return false;
+            for(const auto& rect:ui.ComputeScreenRects(nodes)) {
+                if(!rect.ok || rect.w<=0 || rect.h<=0)continue;
+                float x=(rect.x+rect.w*.5f)/screen.Width;
+                float y=(rect.y+rect.h*.5f)/screen.Height;
+                if(x>=.35f && x<=.65f && y>=0 && y<=.15f)return true;
+            }
+            return false;
+        }
+        // Accept panel controls only, excluding buttons opening the tree.
+        for(auto node:ui.FindElements(0,"atlas_",UiMatchKind::ControlNamePrefix,8,true,16)){
+            auto name=ui.GetControlName(node);
+            if(name=="atlas_skill_tree" || name=="atlas_passive_tree" ||
+               name=="atlas_skills_panel" || name=="atlas_skill_tree_panel" ||
+               name=="atlas_passive_tree_panel")return true;
+        }
+        return false;
+    }
+    static bool check(const Context* ctx,const PanelOptions& p,unsigned* probe=nullptr) {
         if(p.atlas) {
             auto panel=ctx->Atlas.GetPanel();
             if(panel && ctx->Ui.IsVisible(panel))return true;
+            // Rotate after a miss. Keep verifying the matching clue while open.
+            if(probe){
+                if(atlasSkills(ctx,*probe))return true;
+                *probe=(*probe+1)%3;
+            }else for(unsigned i=0;i<3;++i)if(atlasSkills(ctx,i))return true;
         }
         // Shops and stash can open the backpack alongside their own panel.
         if((p.stash || p.inventory) && (ctx->Game.EnumerateStashTabs(StashDomain::Own).IsOpen() ||
@@ -488,7 +522,7 @@ struct PanelFilter {
         if(now>=next || cached!=p) {
             cached=p;
             next=now+std::chrono::milliseconds(150);
-            hidden=check(ctx,p);
+            hidden=check(ctx,p,&atlasProbe);
         }
         return hidden;
     }
@@ -1322,7 +1356,7 @@ struct Overlay {
                 changed|=ImGui::Checkbox("NPC vendor",&p.vendor);
                 changed|=ImGui::Checkbox("Inventory only",&p.inventory);
                 changed|=ImGui::Checkbox("Passive skill tree",&p.tree);
-                changed|=ImGui::Checkbox("Atlas",&p.atlas);
+                changed|=ImGui::Checkbox("Atlas map and Atlas Skills",&p.atlas);
                 ImGui::TextDisabled("DPS stays visible and updates until the game reports a pause.");
                 ImGui::EndTabItem();
             }
