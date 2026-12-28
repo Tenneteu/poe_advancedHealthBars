@@ -2,6 +2,8 @@
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
+![Simulated demo: editing a bar in the live preview, choosing effect icons, then health bars, debuffs, Decay and DPS in a fight](docs/healthbars.gif)
+
 ## Setup
 
 Build with MSVC x64 and the Windows SDK using build.ps1. The build downloads and checks the pinned ExamplePlugin SDK archive, or accepts -Sdk pointing at its POEFixer directory. It runs synthetic tests before copying the DLL. In POEFixer, open Plugins > Plugin Manager > Add from GitHub and enter https://github.com/Tenneteu/poe_advancedHealthBars. If upgrading from DecayProbe, disable the old plugin first and back up its bars.ini and captures folder. Copy them into Plugins/poe_advancedHealthBars before enabling this build. Reload the DLL or restart the host. Enable Show health bars in Advanced Health Bars. Avoid double drawing by disabling the host's own enemy bars.
