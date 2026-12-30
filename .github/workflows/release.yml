@@ -27,6 +27,16 @@ jobs:
         with:
           ref: refs/tags/${{ env.RELEASE_TAG }}
           persist-credentials: false
+      - name: Read change notes
+        shell: pwsh
+        run: |
+          # POEFixer shows the release text as "What's new", so it is this version's section of the changelog.
+          $version = $env:RELEASE_TAG.Substring(1)
+          $text = (Get-Content -Raw -Encoding utf8 CHANGELOG.md) -replace "`r", ''
+          $m = [regex]::Match($text, '(?ms)^## ' + [regex]::Escape($version) + '(?: [^\n]*)?\n(.*?)(?=^## |\z)')
+          $notes = $m.Groups[1].Value.Trim()
+          if ($notes -notmatch '(?m)^- \S') { throw "CHANGELOG.md has no notes for $version" }
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $notes + "`n")
       - name: Validate version, build and test
         shell: pwsh
         run: |
@@ -50,4 +60,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           $tag = $env:RELEASE_TAG
-          gh release create $tag poe_advancedHealthBars.zip --verify-tag --title "Advanced Health Bars $tag" --generate-notes
+          gh release create $tag poe_advancedHealthBars.zip --verify-tag --title "Advanced Health Bars $tag" --notes-file (Join-Path $env:RUNNER_TEMP 'notes.md')
