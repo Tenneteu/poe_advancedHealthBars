@@ -2,6 +2,12 @@
 
 What changed for the user, one section per version from now on. POEFixer shows it with the update, and a release without it fails.
 
+## 0.8.1
+
+- Fixed: a second, smaller health bar no longer sits inside the bar of a rare or unique enemy when a lesser monster is attached to it.
+- The time to kill tooltip shows the map's real name, such as Cabaret instead of MapCabaret.
+- Fixed: a possible crash when the effect icons are loaded a second time.
+
 ## 0.8.0
 
 - New: a time to kill (TTK) line above the DPS number. It shows how long the last killed enemy took, from the first damage to its death.

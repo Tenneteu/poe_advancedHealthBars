@@ -130,7 +130,7 @@ private:
     }
 };
 
-// Entities carry no display name. POEFixer's local text catalog has it by path.
+// Entities and areas carry no display name. POEFixer's local text catalog has it by ID.
 struct MonsterNames {
     std::map<std::string,std::string> known;
     std::future<std::string> job;
@@ -168,7 +168,7 @@ struct MonsterNames {
     }
     // Entries read ["<64 hex digits>","<text>",...,["balance/monstervarieties/<path>/Name",...]].
     static std::string find(const std::string& json,const std::string& key) {
-        size_t at=json.find("\"balance/monstervarieties/"+key+"/Name\"");
+        size_t at=json.find("\"balance/"+key+"/Name\"");
         while(at!=std::string::npos && at>0) {
             at=json.rfind("[\"",at-1);
             if(at==std::string::npos)break;
@@ -189,11 +189,19 @@ struct MonsterNames {
         } catch(...) {return {};}
     }
     // The catalog has 40 MB, so read it in the background and only when a name is wanted.
-    std::string get(fs::path dir,std::wstring_view path) {
+    std::string monster(const fs::path& dir,std::wstring_view path) {
         auto id=key(path);
+        return get(dir,"monstervarieties/"+id,fromPath(id));
+    }
+    // The snapshot names areas by ID, such as "MapWillow".
+    std::string area(const fs::path& dir,const std::string& id) {
+        if(id.empty())return "Unknown map";
+        return get(dir,"worldareas/"+id,fromPath(id.starts_with("Map") && id.size()>3?id.substr(3):id));
+    }
+    std::string get(fs::path dir,const std::string& id,const std::string& fallback) {
         if(job.valid() && job.wait_for(0s)==std::future_status::ready)known[asked]=job.get();
         auto it=known.find(id);
-        if(it!=known.end())return it->second.empty()?fromPath(id):it->second;
+        if(it!=known.end())return it->second.empty()?fallback:it->second;
         if(!job.valid() && !dir.empty()) {
             if(!dir.has_filename())dir=dir.parent_path();
             asked=id;
@@ -201,7 +209,7 @@ struct MonsterNames {
                 job=std::async(std::launch::async,read,dir.parent_path().parent_path()/"Resources"/"text"/"en"/"catalog.json",id);
             } catch(...) {known[id]={};}
         }
-        return fromPath(id);
+        return fallback;
     }
 };
 } // namespace bars

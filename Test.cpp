@@ -4,6 +4,7 @@
 static int value=10, areaId=4, watched=0, exists=1;
 #pragma comment(lib,"d3d11.lib")
 int main(int argc,char** argv) {
+    std::cout<<std::unitbuf; // Keep what was printed if a test crashes.
     HostAbi host{};
     {
         // Time to kill: clock, deaths seen both ways, phases, range, pause and aliases.
@@ -69,16 +70,20 @@ int main(int argc,char** argv) {
         using Names=bars::MonsterNames;
         std::string hash(64,'a');
         auto json="{\"entries\":[[\""+hash+"\",\"Other\",1,\""+hash+"\",false,0,[\"balance/x\"]],[\""+hash+
-            "\",\"Count \\\"G\\\" \\u00e9\",4,\""+hash+"\",false,0,[\"balance/npcs/A/Name\",\"balance/monstervarieties/Metadata/Monsters/A/B/Name\"]]]}";
-        CHECK(Names::find(json,"Metadata/Monsters/A/B")=="Count \"G\" \xC3\xA9");
-        CHECK(Names::find(json,"Metadata/Monsters/A").empty() && Names::find("","x").empty());
+            "\",\"Count \\\"G\\\" \\u00e9\",4,\""+hash+"\",false,0,[\"balance/worldareas/MapA/Name\",\"balance/npcs/A/Name\",\"balance/monstervarieties/Metadata/Monsters/A/B/Name\"]]]}";
+        CHECK(Names::find(json,"monstervarieties/Metadata/Monsters/A/B")=="Count \"G\" \xC3\xA9" && Names::find(json,"worldareas/MapA")=="Count \"G\" \xC3\xA9");
+        CHECK(Names::find(json,"monstervarieties/Metadata/Monsters/A").empty() && Names::find("","x").empty());
         CHECK(Names::key(L"Metadata/Monsters/A/DoryaniPastMap@79")=="Metadata/Monsters/A/DoryaniPastMap");
         CHECK(Names::fromPath("Metadata/Monsters/A/DoryaniPastMap_")=="Doryani Past Map" && Names::fromPath("")=="Unknown");
+        {
+            Names none;
+            CHECK(none.area({},"MapWillowPond")=="Willow Pond" && none.area({},"")=="Unknown map" && none.area({},"Map")=="Map");
+        }
         if(argc>1) {
             Names names;
             auto resolve=[&](const wchar_t* path){
-                auto shown=names.get(argv[1],path);
-                if(names.job.valid()){names.job.wait();shown=names.get(argv[1],path);}
+                auto shown=names.monster(argv[1],path);
+                if(names.job.valid()){names.job.wait();shown=names.monster(argv[1],path);}
                 return shown;
             };
             auto before=Clock::now();
@@ -87,6 +92,8 @@ int main(int argc,char** argv) {
             auto mech=resolve(L"Metadata/Monsters/DoryaniMechSuit/DoryaniMechMap@79");
             std::cout<<"Names: "<<doryani<<" / "<<mech<<" in "<<ms<<" ms\n";
             CHECK(doryani.find("Doryani")==0 && doryani!="Doryani Past Map" && !mech.empty() && mech!="Doryani Mech Map");
+            names.area(argv[1],"MapKingdomsEdge");names.job.wait();
+            CHECK(names.area(argv[1],"MapKingdomsEdge")=="Deserted");
             CHECK(resolve(L"Metadata/Monsters/Nothing/NoSuchThing@1")=="No Such Thing");
         }
         std::cout<<"PASS - monster names from the text catalog and from the path\n";
@@ -718,6 +725,31 @@ int main(int argc,char** argv) {
         CHECK(!restored.opt.showTtk && restored.opt.ttkRarities==5);
         std::filesystem::remove(tmp/"ttk.log");std::filesystem::remove(tmp/"bars.ini");std::filesystem::remove(tmp);
         std::cout<<"PASS - time to kill line, tooltip, log and settings\n";
+    }
+    {
+        // A normal monster fixed to a unique one: its bar is dropped, and returns once it walks off.
+        static float gap=0;
+        static int rank=0;
+        HostAbi mock=host;
+        mock.entities.enumerate=[](PsdkEntityVisitorFn cb,void* u){
+            for(int i=0;i<2;++i) {
+                ComponentAddressesAbi c{};c.life=50+i;c.render=0;
+                EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.id=900+i;e.is_valid=1;
+                e.hp_max=i?5000:900000;e.hp_current=i?5000:200000;e.rarity=i?rank:3;
+                e.world_x=500+(i?gap:0);e.world_y=500;
+                cb(&e,&c,u);
+            }
+        };
+        Probe a;PluginSDK_AttachHost(&a,&mock,".");
+        a.overlay.opt.enabled=true;
+        auto shown=[&](float distance){
+            gap=distance;ImGui::NewFrame();a.DrawUI();ImGui::Render();return a.overlay.visible;
+        };
+        CHECK(shown(12)==2);CHECK(shown(0)==1 && a.overlay.attached.contains(901));
+        CHECK(shown(12)==1);CHECK(shown(40)==2 && a.overlay.attached.empty());
+        rank=3;CHECK(shown(0)==2);rank=0;
+        a.overlay.opt.merge=false;CHECK(shown(0)==2);
+        std::cout<<"PASS - attached monster hidden, small lag, separation, equal rarity and merge off\n";
     }
     if(argc>1) {
         auto& atlas=b.overlay.atlas;

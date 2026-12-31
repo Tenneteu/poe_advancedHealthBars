@@ -64,7 +64,8 @@ struct Atlas {
         attempted=device; view.Reset(); cells.clear();rows.clear();buffs.clear();
         struct Apartment {
             HRESULT hr=RoInitialize(RO_INIT_MULTITHREADED);
-            ~Apartment(){if(SUCCEEDED(hr))RoUninitialize();}
+            // Cached factories die with the apartment, and a second load would crash on them.
+            ~Apartment(){if(SUCCEEDED(hr)){winrt::clear_factory_cache();RoUninitialize();}}
         } apartment;
         try {
             if(!dir.has_filename())dir=dir.parent_path();
@@ -618,7 +619,29 @@ inline bool behindMech(const BarItem& rider,const BarItem& suit,float width,floa
     return distance<=3 || (distance<18 && std::abs(rider.x-suit.x)<width && std::abs(rider.y-suit.y)<height);
 }
 
+// Some enemies carry a second, lesser monster at exactly their own position.
+// Once found it may lag behind a little without its bar coming back.
+inline bool attachedTo(const Entity& part,const Entity& owner,bool known) {
+    return part.Id!=owner.Id && part.Rarity<owner.Rarity && owner.Rarity>=2 &&
+        std::hypot(part.WorldX-owner.WorldX,part.WorldY-owner.WorldY)<=(known?25.f:3.f);
+}
+
 struct Overlay {
+    std::unordered_set<uint32_t> attached;
+    std::set<std::string> attachedLogged;
+    void logAttached(const fs::path& dir,const Entity& part,const Entity& owner,const std::string& area) {
+        auto text=MonsterNames::key(part.Path)+"\t"+MonsterNames::key(owner.Path);
+        if(dir.empty() || attachedLogged.size()>=200 || !attachedLogged.insert(text).second)return;
+        std::error_code failed;
+        auto size=fs::file_size(dir/"attached.log",failed);
+        if(!failed && size>200000)return;
+        std::ofstream out(dir/"attached.log",std::ios::app);
+        out.imbue(std::locale::classic());
+        if(failed || !size)out<<"hidden\towner\tmap\thidden_rarity\thidden_life\thidden_max\towner_rarity\towner_life\towner_max\tworld_distance\tsame_life\n";
+        out<<text<<'\t'<<area<<'\t'<<part.Rarity<<'\t'<<part.CurrentHP<<'\t'<<part.MaxHP<<'\t'<<owner.Rarity<<'\t'
+           <<owner.CurrentHP<<'\t'<<owner.MaxHP<<'\t'<<std::hypot(part.WorldX-owner.WorldX,part.WorldY-owner.WorldY)<<'\t'
+           <<(part.Components.Life && part.Components.Life==owner.Components.Life)<<'\n';
+    }
     PanelSignal panelSignal;
     Options opt;
     DamageMeter meter;
@@ -658,8 +681,8 @@ struct Overlay {
            mouse.y<ttkRect.y || mouse.y>ttkRect.w)return;
         static constexpr const char* rarity[]={"Normal","Magic","Rare","Unique"};
         static constexpr ImU32 tint[]={IM_COL32(200,200,200,255),IM_COL32(136,136,255,255),IM_COL32(255,255,119,255),IM_COL32(222,120,60,255)};
-        const std::string rows[]={monsterNames.get(dir,kill->path),rarity[kill->rarity],
-                                  kill->area.empty()?std::string("Unknown map"):kill->area};
+        const std::string rows[]={monsterNames.monster(dir,kill->path),rarity[kill->rarity],
+                                  monsterNames.area(dir,kill->area)};
         const ImU32 colors[]={tint[kill->rarity],IM_COL32(196,193,186,255),IM_COL32(196,193,186,255)};
         float k=vp->Size.y/1440.f,size=opt.dpsFont*k,line=size+3*k,pad=8*k,w=0;
         for(auto& row:rows)w=std::max(w,ImGui::GetFont()->CalcTextSizeA(size,10000,0,row.c_str()).x);
@@ -766,7 +789,7 @@ struct Overlay {
     }
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
-    void clear() { panelSignal.set(false);panelFilter={};resetMeter();killTimer.clear();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
+    void clear() { panelSignal.set(false);panelFilter={};resetMeter();killTimer.clear();attached.clear();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -1120,6 +1143,22 @@ struct Overlay {
                     break;
                 }
             }
+            // The lesser bar would sit right inside the bar of its owner.
+            std::unordered_set<uint32_t> still;
+            for(auto& part:list) {
+                if(part.group<0 || part.group>2 || part.e->Id==selected)continue;
+                const bool known=attached.contains(part.e->Id);
+                for(auto& owner:list) {
+                    if(owner.group<2 || owner.group>3 || !attachedTo(*part.e,*owner.e,known))continue;
+                    if(!known)logAttached(dir,*part.e,*owner.e,snap.CurrentAreaName);
+                    still.insert(part.e->Id);
+                    cache.at(part.e->Id).last.Id=0;
+                    part.group=-1;
+                    ++overlaps;
+                    break;
+                }
+            }
+            attached=std::move(still);
             std::erase_if(list,[](const Item& item){return item.group<0;});
         }
         std::sort(list.begin(),list.end(),[&](const Item& a,const Item& b){
