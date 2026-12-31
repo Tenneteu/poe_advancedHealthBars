@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.8.1
+# Advanced Health Bars 0.8.2
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -18,9 +18,9 @@ Open **Effects** to search the local POEFixer icon catalog by English name or ID
 
 With **Merge duplicate health bars** enabled, the map encounter shows the mech's bar while Doryani is mounted. Both bars appear once the parts separate and their rows clear each other. Each keeps its own health, shield, Decay and effects. The rule only changes rendering for this specific pair of monster paths. DPS tracking and the boss recorder continue to see both entities.
 
-## Attached monsters
+## Delirium helpers
 
-Some rare and unique enemies carry a lesser monster at exactly their own position, whose bar would lie inside theirs. **Merge duplicate health bars** hides that bar until the monster moves away. Each new pair is noted in `attached.log` in the plugin folder. DPS and TTK still see both.
+Delirium ties unseen attackers with their own life to rare and unique enemies. The game calls them Manifested Demons. They never get a bar. Real Delirium enemies such as Kosis and Omniphobia do, and so does every normal monster, even right on top of a boss. DPS and TTK still see the helpers. If another monster stands exactly on a rare or unique one, the pair is noted in `overlaps.log` in the plugin folder.
 
 ## Boss phase diagnostics
 
@@ -33,7 +33,7 @@ The SDK does not provide a direct link between the native bar and an entity. UI 
 
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.8.1`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with its section of CHANGELOG.md as release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.8.2`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with its section of CHANGELOG.md as release notes. The workflow never needs local settings, captures or game files.
 
 ## Panels
 

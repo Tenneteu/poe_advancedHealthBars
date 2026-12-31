@@ -727,29 +727,36 @@ int main(int argc,char** argv) {
         std::cout<<"PASS - time to kill line, tooltip, log and settings\n";
     }
     {
-        // A normal monster fixed to a unique one: its bar is dropped, and returns once it walks off.
+        // Delirium helpers never get a bar. A normal monster at the same spot always keeps its own.
         static float gap=0;
-        static int rank=0;
+        static bool helper=true;
         HostAbi mock=host;
         mock.entities.enumerate=[](PsdkEntityVisitorFn cb,void* u){
             for(int i=0;i<2;++i) {
                 ComponentAddressesAbi c{};c.life=50+i;c.render=0;
                 EntityInfoAbi e{};e.entity_type=PSDK_ENTITY_TYPE_MONSTER;e.id=900+i;e.is_valid=1;
-                e.hp_max=i?5000:900000;e.hp_current=i?5000:200000;e.rarity=i?rank:3;
+                e.hp_max=i?5000:900000;e.hp_current=i?5000:200000;e.rarity=i?0:3;e.path_addr=i && helper?903:904;
                 e.world_x=500+(i?gap:0);e.world_y=500;
                 cb(&e,&c,u);
             }
+        };
+        mock.memory.read_wstring=[](uintptr_t addr,wchar_t* out,size_t n)->size_t{
+            const wchar_t* s=addr==903?L"Metadata/Monsters/LeagueDelirium/DeliriumDemonUniquePhysicalPizzaSlam@79":L"Metadata/Monsters/Other@79";
+            if(out && n>wcslen(s))wcscpy_s(out,n,s);
+            return wcslen(s)+1;
         };
         Probe a;PluginSDK_AttachHost(&a,&mock,".");
         a.overlay.opt.enabled=true;
         auto shown=[&](float distance){
             gap=distance;ImGui::NewFrame();a.DrawUI();ImGui::Render();return a.overlay.visible;
         };
-        CHECK(shown(12)==2);CHECK(shown(0)==1 && a.overlay.attached.contains(901));
-        CHECK(shown(12)==1);CHECK(shown(40)==2 && a.overlay.attached.empty());
-        rank=3;CHECK(shown(0)==2);rank=0;
-        a.overlay.opt.merge=false;CHECK(shown(0)==2);
-        std::cout<<"PASS - attached monster hidden, small lag, separation, equal rarity and merge off\n";
+        CHECK(shown(0)==1);CHECK(shown(40)==1);
+        a.overlay.opt.merge=false;CHECK(shown(0)==1);
+        helper=false;CHECK(shown(0)==2);a.overlay.opt.merge=true;CHECK(shown(0)==2);CHECK(shown(40)==2);
+        auto is=[](const wchar_t* path){Entity e{};e.Path=std::wstring(L"Metadata/Monsters/LeagueDelirium/")+path;return bars::deliriumHelper(e);};
+        CHECK(is(L"DeliriumDemonFireSword_@80") && is(L"DeliriumDemonPhysicalPizzaSlam___") && is(L"DeliriumSkillDaemonMonsterSlamma__@80"));
+        CHECK(!is(L"DeliriumDemonBossFinalWild@80") && !is(L"DeliriumDemonBossPhysical") && !is(L"DeliriumMinion1") && !is(L"Minions/DeliriumEliteFury"));
+        std::cout<<"PASS - Delirium helpers without bars, normal monsters at the same spot and real Delirium enemies with bars\n";
     }
     if(argc>1) {
         auto& atlas=b.overlay.atlas;

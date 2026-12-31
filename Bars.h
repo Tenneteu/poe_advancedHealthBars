@@ -180,6 +180,18 @@ inline std::string species(const Entity& e) {
     if(at!=std::string::npos && path.find_first_not_of("0123456789",at+1)==std::string::npos)path.resize(at);
     return path;
 }
+inline std::wstring_view basePath(const Entity& e) {
+    std::wstring_view path=e.Path;
+    return path.substr(0,path.find(L'@'));
+}
+// Delirium ties unseen attackers, all called "Manifested Demon", to rare and unique enemies.
+// They have their own life, so their bars would lie inside the bar of the enemy.
+inline bool deliriumHelper(const Entity& e) {
+    auto path=basePath(e);
+    constexpr std::wstring_view demon=L"Metadata/Monsters/LeagueDelirium/DeliriumDemon";
+    if(path.starts_with(demon))return !path.substr(demon.size()).starts_with(L"Boss"); // Omniphobia and Kosis are real.
+    return path.starts_with(L"Metadata/Monsters/LeagueDelirium/DeliriumSkillDaemon");
+}
 struct Profiles {
     Style groups[7];
     bool town=false,hideout=false,scaleResolution=true,shadow=true,smooth=false,trail=true,
@@ -196,7 +208,7 @@ struct Profiles {
         }
         if(e.EntityType!=EntityType::Monster)return -1;
         if(e.EntityState==EntityState::MonsterFriendly)return 4;
-        if(!eligible(e) || (!hidden.empty() && hidden.contains(species(e))))return -1;
+        if(!eligible(e) || deliriumHelper(e) || (!hidden.empty() && hidden.contains(species(e))))return -1;
         return std::clamp(e.Rarity,0,3);
     }
     void save(std::ostream& out) const {
@@ -604,10 +616,6 @@ struct PanelSignal {
 };
 
 struct BarItem { const Entity* e; float x,y; int group; };
-inline std::wstring_view basePath(const Entity& e) {
-    std::wstring_view path=e.Path;
-    return path.substr(0,path.find(L'@'));
-}
 // Doryani and the suit have independent life and Decay. Suppress only the
 // rider's drawing while mounted or while the two bar rows still intersect.
 inline bool behindMech(const BarItem& rider,const BarItem& suit,float width,float height) {
@@ -619,25 +627,18 @@ inline bool behindMech(const BarItem& rider,const BarItem& suit,float width,floa
     return distance<=3 || (distance<18 && std::abs(rider.x-suit.x)<width && std::abs(rider.y-suit.y)<height);
 }
 
-// Some enemies carry a second, lesser monster at exactly their own position.
-// Once found it may lag behind a little without its bar coming back.
-inline bool attachedTo(const Entity& part,const Entity& owner,bool known) {
-    return part.Id!=owner.Id && part.Rarity<owner.Rarity && owner.Rarity>=2 &&
-        std::hypot(part.WorldX-owner.WorldX,part.WorldY-owner.WorldY)<=(known?25.f:3.f);
-}
-
 struct Overlay {
-    std::unordered_set<uint32_t> attached;
-    std::set<std::string> attachedLogged;
-    void logAttached(const fs::path& dir,const Entity& part,const Entity& owner,const std::string& area) {
+    // Diagnosis only: which monsters stand exactly on a rare or unique one. All keep their bars.
+    std::set<std::string> overlapsLogged;
+    void logOverlap(const fs::path& dir,const Entity& part,const Entity& owner,const std::string& area) {
         auto text=MonsterNames::key(part.Path)+"\t"+MonsterNames::key(owner.Path);
-        if(dir.empty() || attachedLogged.size()>=200 || !attachedLogged.insert(text).second)return;
+        if(dir.empty() || overlapsLogged.size()>=200 || !overlapsLogged.insert(text).second)return;
         std::error_code failed;
-        auto size=fs::file_size(dir/"attached.log",failed);
+        auto size=fs::file_size(dir/"overlaps.log",failed);
         if(!failed && size>200000)return;
-        std::ofstream out(dir/"attached.log",std::ios::app);
+        std::ofstream out(dir/"overlaps.log",std::ios::app);
         out.imbue(std::locale::classic());
-        if(failed || !size)out<<"hidden\towner\tmap\thidden_rarity\thidden_life\thidden_max\towner_rarity\towner_life\towner_max\tworld_distance\tsame_life\n";
+        if(failed || !size)out<<"monster\towner\tmap\trarity\tlife\tmax\towner_rarity\towner_life\towner_max\tworld_distance\tsame_life\n";
         out<<text<<'\t'<<area<<'\t'<<part.Rarity<<'\t'<<part.CurrentHP<<'\t'<<part.MaxHP<<'\t'<<owner.Rarity<<'\t'
            <<owner.CurrentHP<<'\t'<<owner.MaxHP<<'\t'<<std::hypot(part.WorldX-owner.WorldX,part.WorldY-owner.WorldY)<<'\t'
            <<(part.Components.Life && part.Components.Life==owner.Components.Life)<<'\n';
@@ -789,7 +790,7 @@ struct Overlay {
     }
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
-    void clear() { panelSignal.set(false);panelFilter={};resetMeter();killTimer.clear();attached.clear();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
+    void clear() { panelSignal.set(false);panelFilter={};resetMeter();killTimer.clear();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -1143,22 +1144,10 @@ struct Overlay {
                     break;
                 }
             }
-            // The lesser bar would sit right inside the bar of its owner.
-            std::unordered_set<uint32_t> still;
-            for(auto& part:list) {
-                if(part.group<0 || part.group>2 || part.e->Id==selected)continue;
-                const bool known=attached.contains(part.e->Id);
-                for(auto& owner:list) {
-                    if(owner.group<2 || owner.group>3 || !attachedTo(*part.e,*owner.e,known))continue;
-                    if(!known)logAttached(dir,*part.e,*owner.e,snap.CurrentAreaName);
-                    still.insert(part.e->Id);
-                    cache.at(part.e->Id).last.Id=0;
-                    part.group=-1;
-                    ++overlaps;
-                    break;
-                }
-            }
-            attached=std::move(still);
+            for(auto& part:list)for(auto& owner:list)
+                if(part.group>=0 && part.group<owner.group && (owner.group==2 || owner.group==3) &&
+                   std::hypot(part.e->WorldX-owner.e->WorldX,part.e->WorldY-owner.e->WorldY)<=3)
+                    logOverlap(dir,*part.e,*owner.e,snap.CurrentAreaName);
             std::erase_if(list,[](const Item& item){return item.group<0;});
         }
         std::sort(list.begin(),list.end(),[&](const Item& a,const Item& b){

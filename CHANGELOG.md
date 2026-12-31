@@ -2,6 +2,10 @@
 
 What changed for the user, one section per version from now on. POEFixer shows it with the update, and a release without it fails.
 
+## 0.8.2
+
+- Changed: only the bars of Delirium's hidden helpers are removed now. Normal monsters keep their bar, even when they stand right on a rare or unique enemy.
+
 ## 0.8.1
 
 - Fixed: a second, smaller health bar no longer sits inside the bar of a rare or unique enemy when a lesser monster is attached to it.
