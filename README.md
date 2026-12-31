@@ -1,8 +1,8 @@
-# Advanced Health Bars 0.7.2
+# Advanced Health Bars 0.8.0
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
-![Simulated demo: editing a bar in the live preview, choosing effect icons, then health bars, debuffs, Decay and DPS in a fight](docs/healthbars.gif)
+![Simulated demo: editing a bar in the live preview, choosing effect icons, then health bars, debuffs, Decay, DPS and the time to kill of the last boss in a fight](docs/healthbars.gif)
 
 ## Setup
 
@@ -29,7 +29,7 @@ The SDK does not provide a direct link between the native bar and an entity. UI 
 
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.7.2`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with generated release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.8.0`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with its section of CHANGELOG.md as release notes. The workflow never needs local settings, captures or game files.
 
 ## Panels
 
@@ -68,6 +68,18 @@ Existing display preferences migrate on load. Reset all restores display default
 The purple strip estimates the bonus from stored Decay as a proportion of remaining life. Bright purple means estimated coverage reaches 100%. Gold means one debuff duration can theoretically cover current HP with no shield. The strip uses ~ for estimates. A ? means the tracker is present without a usable amount. No indicator guarantees a kill.
 
 The estimate multiplies stored Decay by the selected bonus damage per point, a manual target multiplier and the remaining fraction after a safety margin. Gold additionally caps usable Decay at consumption per second times debuff duration. The two provisional profiles assume a particular level 21 setup. Choose normal or 10 Demonflame manually. Current gear, resistance, curses, Wither, immunity, temporary buffs, ongoing generation and recovery are not automatically modeled. Shield is separate. Switch off coverage to show stored duration instead.
+
+## Time to kill
+
+The **TTK** line shows how long the last killed enemy took. In the **DPS** tab, turn it on or off and tick the rarities that count. Only Unique is ticked at first. Point at the line in game to see name, rarity and map. The line sits above the DPS number and keeps its last result when you change maps. It is empty again after a restart.
+
+- The time starts with the first life or shield the enemy loses, from any source. It ends when its life reaches 0 or when it disappears within 90 grid units of you, which is how most deaths look in the game data.
+- Phases in which an enemy cannot be damaged count. A paused game does not.
+- If a boss leaves and returns as the same entity, the time goes on. A phase that spawns a new entity is timed on its own.
+- Your own death or leaving the area starts over.
+- An enemy that dies in one hit may not be counted. The game data updates about every 0.1 seconds, which is also the accuracy.
+
+Names come from POEFixer's English text catalog. Rare monsters show their monster type. Every counted kill is added to `ttk.log` in the plugin folder, up to 1 MB. It also lists how long a unique enemy could not be targeted.
 
 ## Debuffs only
 

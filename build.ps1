@@ -15,7 +15,7 @@ $Sdk=(Resolve-Path $Sdk).Path
 Push-Location $dir
 try {
     Copy-Item "$PSScriptRoot\*.cpp" .
-    Copy-Item "$PSScriptRoot\Bars.h" .
+    Copy-Item "$PSScriptRoot\*.h" .
     $flags="/nologo /std:c++20 /EHsc /O2 /MD /utf-8 /DNOMINMAX /DPLUGIN_EXPORTS /D_CRT_SECURE_NO_WARNINGS /DNDEBUG /I""$Sdk"""
     $imgui=(@('imgui','imgui_widgets','imgui_draw','imgui_tables') | ForEach-Object {"""$Sdk\imgui\$_.cpp"""}) -join ' '
     New-Item -ItemType Directory -Path 'Plugins\poe_advancedHealthBars' | Out-Null

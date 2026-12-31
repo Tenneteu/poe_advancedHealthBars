@@ -6,6 +6,92 @@ static int value=10, areaId=4, watched=0, exists=1;
 int main(int argc,char** argv) {
     HostAbi host{};
     {
+        // Time to kill: clock, deaths seen both ways, phases, range, pause and aliases.
+        using namespace std::chrono_literals;
+        bars::KillTimer k;
+        auto t=Clock::now();
+        std::vector<Entity> list(1);
+        Entity player{};player.MaxHP=player.CurrentHP=100;
+        auto make=[](uint32_t id,int rarity,uintptr_t life){
+            Entity e{};e.Id=id;e.IsValid=true;e.EntityType=EntityType::Monster;e.Rarity=rarity;
+            e.CurrentHP=e.MaxHP=10000;e.Components.Life=life;e.Path=L"Metadata/Monsters/Test/BossMap@79";return e;
+        };
+        bool paused=false,locked=false;
+        auto at=[&](auto offset){k.sample(list,player,"Crypt",79,t+offset,paused,[&](const Entity&){return locked;});};
+        auto close=[](double a,double b){return std::abs(a-b)<.001;};
+        list[0]=make(1,3,11);
+        at(0ms);at(5s);CHECK(!k.latest(15)); // Waiting before the first hit does not count.
+        list[0].CurrentHP=9000;at(6s);
+        list[0].CurrentHP=300;at(16s);
+        list.clear();at(16100ms);CHECK(!k.latest(8));
+        at(16500ms);
+        CHECK(k.latest(8) && k.fresh.size()==1 && close(k.latest(8)->seconds,10.1) && k.latest(8)->gone);
+        CHECK(k.latest(8)->area=="Crypt" && k.latest(8)->lastHp==300 && !k.latest(7));
+        at(17s);CHECK(k.fresh.empty() && k.kills==1);
+        // Area change keeps the result and drops running timers.
+        k.clear();CHECK(k.latest(8) && k.tracks.empty());
+        // Life 0 ends it at once. Untargetable phases count and are measured apart.
+        list={make(2,3,12)};at(20s);list[0].CurrentES=0;list[0].CurrentHP-=1;at(21s);
+        locked=true;at(23s);locked=false;at(24s);
+        list[0].CurrentHP=0;at(25s);
+        CHECK(close(k.latest(8)->seconds,4) && close(k.latest(8)->untargetable,2) && !k.latest(8)->gone && k.kills==2);
+        at(26s);CHECK(k.kills==2);
+        // A boss that leaves for a phase and returns keeps its first start.
+        k.clear();list={make(3,3,13)};at(30s);list[0].CurrentHP=5000;at(31s);
+        auto boss=list;list.clear();at(33s);at(34s);CHECK(close(k.latest(8)->seconds,2));
+        list=boss;at(40s);CHECK(!k.latest(8));
+        list[0].CurrentHP=0;at(41s);CHECK(close(k.latest(8)->seconds,10));
+        // Out of range is not a kill, and the timer goes on when it is back.
+        k.clear();list={make(4,2,14)};at(50s);list[0].CurrentHP=5000;at(51s);
+        boss=list;list.clear();player.GridPositionX=500;at(52s);at(53s);CHECK(!k.latest(4));
+        player.GridPositionX=0;at(54s);CHECK(!k.latest(4));
+        list=boss;at(55s);list[0].CurrentHP=0;at(56s);
+        CHECK(close(k.latest(4)->seconds,5) && k.latest(12)->rarity==2 && k.latest(8)->rarity==3);
+        // Pause stops the clock. The player's death starts over.
+        k.clear();list={make(5,3,15)};at(60s);list[0].CurrentHP=5000;at(61s);
+        paused=true;at(62s);at(90s);paused=false;at(91s);
+        list[0].CurrentHP=0;at(92s);CHECK(close(k.latest(8)->seconds,2));
+        k.clear();list={make(6,3,16)};at(100s);list[0].CurrentHP=5000;at(101s);
+        player.CurrentHP=0;at(102s);CHECK(k.tracks.empty());player.CurrentHP=100;
+        list[0].CurrentHP=10000;at(110s);list[0].CurrentHP=9000;at(111s);list[0].CurrentHP=0;at(113s);
+        CHECK(close(k.latest(8)->seconds,2));
+        // Several IDs of one monster are one kill, and none while an ID still lives.
+        k.clear();auto kills=k.kills;list={make(7,3,17),make(8,3,17)};at(120s);
+        for(auto& e:list)e.CurrentHP=5000;
+        at(121s);list.pop_back();at(122s);at(123s);CHECK(k.kills==kills);
+        list[0].CurrentHP=0;at(124s);CHECK(k.kills==kills+1 && close(k.latest(8)->seconds,3));
+        // Never damaged, friendly and invalid entities never count.
+        k.clear();kills=k.kills;list={make(9,3,18),make(10,3,19)};list[1].EntityState=EntityState::MonsterFriendly;
+        at(130s);list[1].CurrentHP=5;at(131s);list.clear();at(132s);at(133s);CHECK(k.kills==kills);
+        CHECK(k.text(0)=="0.0 s" && k.text(12.34)=="12.3 s" && k.text(59.96)=="1 m 00.0 s" && k.text(83.45)=="1 m 23.5 s");
+        std::cout<<"PASS - time to kill: vanish, zero life, phases, range, pause, player death and aliases\n";
+
+        using Names=bars::MonsterNames;
+        std::string hash(64,'a');
+        auto json="{\"entries\":[[\""+hash+"\",\"Other\",1,\""+hash+"\",false,0,[\"balance/x\"]],[\""+hash+
+            "\",\"Count \\\"G\\\" \\u00e9\",4,\""+hash+"\",false,0,[\"balance/npcs/A/Name\",\"balance/monstervarieties/Metadata/Monsters/A/B/Name\"]]]}";
+        CHECK(Names::find(json,"Metadata/Monsters/A/B")=="Count \"G\" \xC3\xA9");
+        CHECK(Names::find(json,"Metadata/Monsters/A").empty() && Names::find("","x").empty());
+        CHECK(Names::key(L"Metadata/Monsters/A/DoryaniPastMap@79")=="Metadata/Monsters/A/DoryaniPastMap");
+        CHECK(Names::fromPath("Metadata/Monsters/A/DoryaniPastMap_")=="Doryani Past Map" && Names::fromPath("")=="Unknown");
+        if(argc>1) {
+            Names names;
+            auto resolve=[&](const wchar_t* path){
+                auto shown=names.get(argv[1],path);
+                if(names.job.valid()){names.job.wait();shown=names.get(argv[1],path);}
+                return shown;
+            };
+            auto before=Clock::now();
+            auto doryani=resolve(L"Metadata/Monsters/Doryani/DoryaniInThePast/DoryaniPastMap@79");
+            auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now()-before).count();
+            auto mech=resolve(L"Metadata/Monsters/DoryaniMechSuit/DoryaniMechMap@79");
+            std::cout<<"Names: "<<doryani<<" / "<<mech<<" in "<<ms<<" ms\n";
+            CHECK(doryani.find("Doryani")==0 && doryani!="Doryani Past Map" && !mech.empty() && mech!="Doryani Mech Map");
+            CHECK(resolve(L"Metadata/Monsters/Nothing/NoSuchThing@1")=="No Such Thing");
+        }
+        std::cout<<"PASS - monster names from the text catalog and from the path\n";
+    }
+    {
         Entity a{},b{};
         a.Path=L"Metadata/Monsters/Doryani/DoryaniInThePast/DoryaniPastMap@79";
         b.Path=L"Metadata/Monsters/DoryaniMechSuit/DoryaniMechMap@79";
@@ -599,6 +685,39 @@ int main(int argc,char** argv) {
             ImGui::End();ImGui::Render();
         }
         std::cout<<"PASS - visible rare preview at 133x9, 267x27 and 200x20 with debuffs only and offset 180\n";
+    }
+    {
+        // The line sits above the DPS number and shows its tooltip only under the pointer.
+        auto tmp=std::filesystem::temp_directory_path()/("AHB-ttk-"+std::to_string(GetCurrentProcessId()));
+        CHECK(std::filesystem::create_directory(tmp));
+        bars::Overlay o;
+        auto& kill=o.killTimer.last[3];
+        kill.order=1;kill.seconds=83.4;kill.rarity=3;kill.area="Crypt";kill.path=L"Metadata/Monsters/Test/BossMap@79";
+        auto run=[&](ImVec2 mouse){
+            io.AddMousePosEvent(mouse.x,mouse.y);
+            ImGui::NewFrame();
+            o.drawTtk(ImGui::GetMainViewport(),{});
+            int vertices=ImGui::GetForegroundDrawList()->VtxBuffer.Size;
+            ImGui::Render();
+            return vertices;
+        };
+        CHECK(run({5,5})==0);
+        auto r=o.ttkRect;CHECK(r.z>r.x && r.w>r.y && r.w<io.DisplaySize.y-176*.75f);
+        ImVec2 centre{(r.x+r.z)/2,(r.y+r.w)/2};
+        CHECK(run(centre)>0);
+        o.opt.ttkRarities=7;CHECK(run(centre)==0);o.opt.ttkRarities=8;
+        o.opt.bottom=1440;CHECK(run({5,5})==0 && o.ttkRect.y>0);o.opt.bottom=176;
+        o.killTimer.fresh={kill,kill};o.killTimer.fresh[1].rarity=0;
+        o.logKills(tmp);o.logKills(tmp);
+        std::ifstream log(tmp/"ttk.log");std::string line,row;int lines=0;
+        while(std::getline(log,row)){++lines;line=row;}
+        log.close();
+        CHECK(lines==3 && line.find("\t83.40\t0.00\t3\tMetadata/Monsters/Test/BossMap\tCrypt\t")!=std::string::npos);
+        o.opt.showTtk=false;o.opt.ttkRarities=5;o.settings(tmp,true);
+        bars::Overlay restored;restored.settings(tmp,false);
+        CHECK(!restored.opt.showTtk && restored.opt.ttkRarities==5);
+        std::filesystem::remove(tmp/"ttk.log");std::filesystem::remove(tmp/"bars.ini");std::filesystem::remove(tmp);
+        std::cout<<"PASS - time to kill line, tooltip, log and settings\n";
     }
     if(argc>1) {
         auto& atlas=b.overlay.atlas;

@@ -447,6 +447,9 @@ struct DamageMeter {
         return buf;
     }
 };
+} // namespace bars
+#include "KillTimer.h"
+namespace bars {
 struct PanelOptions {
     bool ritual=true,stash=true,vendor=true,inventory=true,tree=true,atlas=true;
     bool operator==(const PanelOptions&) const = default;
@@ -535,6 +538,8 @@ struct Options {
     float iconPixels(float k) const {return std::round(iconSize*k);}
     float gapPixels(float k) const {return std::round(iconGap*k);}
     bool showDps=true;
+    bool showTtk=true;
+    int ttkRarities=8; // One bit per rarity, Normal first. Unique only by default.
     int right=580,bottom=176,dpsFont=19,dpsSeconds=1,dpsTenths=2,dpsIdleSeconds=5;
     bool coverage=true;
     float damagePerPoint=10.5674f, targetFactor=1.f;
@@ -619,20 +624,78 @@ struct Overlay {
     DamageMeter meter;
     PanelFilter panelFilter;
     void resetMeter(){if(meter.paused || meter.last!=Clock::time_point{})meter.clear();}
-    void drawMeter(ImGuiViewport* vp) {
+    KillTimer killTimer;
+    MonsterNames monsterNames;
+    ImVec4 ttkRect{}; // Where the line was drawn, for the pointer.
+    // Row 0 sits at the chosen position, row 1 right above it, or below at the screen's top.
+    ImVec4 meterBox(ImGuiViewport* vp,int row,const std::string& text,ImU32 color) {
         float k=vp->Size.y/1440.f;
-        if(k<=0 || vp->Size.x<=0)return;
-        const auto& text=meter.display;
+        if(k<=0 || vp->Size.x<=0)return {};
         float size=opt.dpsFont*k;
         auto dims=ImGui::GetFont()->CalcTextSizeA(size,10000,0,text.c_str());
         float hw=std::min(vp->Size.x/2,std::max(49*k,dims.x/2+7*k));
         float hh=std::min(vp->Size.y/2,size/2+5*k);
         float x=vp->Pos.x+std::clamp(vp->Size.x-opt.right*k,hw,vp->Size.x-hw);
         float y=vp->Pos.y+std::clamp(vp->Size.y-opt.bottom*k,hh,vp->Size.y-hh);
+        if(row) {
+            float step=2*hh+3*k;
+            y+=y-step-hh>=vp->Pos.y?-step:step;
+        }
         auto dl=ImGui::GetBackgroundDrawList();
         dl->AddRectFilled({x-hw,y-hh},{x+hw,y+hh},IM_COL32(10,9,13,210),3*k);
         dl->AddRect({x-hw,y-hh},{x+hw,y+hh},IM_COL32(175,144,82,175),3*k);
-        label(dl,x,y,size,meter.idle?IM_COL32(255,90,90,255):IM_COL32(255,230,174,255),text.c_str());
+        label(dl,x,y,size,color,text.c_str());
+        return {x-hw,y-hh,x+hw,y+hh};
+    }
+    void drawMeter(ImGuiViewport* vp) {
+        meterBox(vp,0,meter.display,meter.idle?IM_COL32(255,90,90,255):IM_COL32(255,230,174,255));
+    }
+    void drawTtk(ImGuiViewport* vp,const fs::path& dir) {
+        auto kill=killTimer.latest(opt.ttkRarities);
+        ttkRect=meterBox(vp,opt.showDps?1:0,"TTK "+(kill?KillTimer::text(kill->seconds):std::string("-")),IM_COL32(255,230,174,255));
+        auto mouse=ImGui::GetIO().MousePos;
+        if(!kill || !ImGui::IsMousePosValid(&mouse) || mouse.x<ttkRect.x || mouse.x>ttkRect.z ||
+           mouse.y<ttkRect.y || mouse.y>ttkRect.w)return;
+        static constexpr const char* rarity[]={"Normal","Magic","Rare","Unique"};
+        static constexpr ImU32 tint[]={IM_COL32(200,200,200,255),IM_COL32(136,136,255,255),IM_COL32(255,255,119,255),IM_COL32(222,120,60,255)};
+        const std::string rows[]={monsterNames.get(dir,kill->path),rarity[kill->rarity],
+                                  kill->area.empty()?std::string("Unknown map"):kill->area};
+        const ImU32 colors[]={tint[kill->rarity],IM_COL32(196,193,186,255),IM_COL32(196,193,186,255)};
+        float k=vp->Size.y/1440.f,size=opt.dpsFont*k,line=size+3*k,pad=8*k,w=0;
+        for(auto& row:rows)w=std::max(w,ImGui::GetFont()->CalcTextSizeA(size,10000,0,row.c_str()).x);
+        w+=2*pad;
+        float h=3*line+2*pad;
+        float x=std::clamp((ttkRect.x+ttkRect.z-w)/2,vp->Pos.x,std::max(vp->Pos.x,vp->Pos.x+vp->Size.x-w));
+        float y=ttkRect.y-h-4*k;
+        if(y<vp->Pos.y)y=ttkRect.w+4*k;
+        auto dl=ImGui::GetForegroundDrawList();
+        dl->AddRectFilled({x,y},{x+w,y+h},IM_COL32(10,9,13,240),3*k);
+        dl->AddRect({x,y},{x+w,y+h},IM_COL32(175,144,82,255),3*k);
+        for(int i=0;i<3;++i)
+            dl->AddText(ImGui::GetFont(),size,{std::round(x+pad),std::round(y+pad+i*line)},colors[i],rows[i].c_str());
+    }
+    // One line per counted kill, to compare runs and to check the timing against the game.
+    void logKills(const fs::path& dir) {
+        if(dir.empty() || killTimer.fresh.empty())return;
+        std::error_code failed;
+        auto file=dir/"ttk.log";
+        auto size=fs::file_size(file,failed);
+        if(!failed && size>1000000)return;
+        std::ofstream out;
+        for(auto& k:killTimer.fresh) {
+            if(!(opt.ttkRarities>>k.rarity&1))continue;
+            if(!out.is_open()) {
+                out.open(file,std::ios::app);
+                out.imbue(std::locale::classic());
+                if(failed || !size)out<<"time\tttk_s\tuntargetable_s\trarity\tpath\tmap\tarea_level\tmax_life\tmax_shield\tfirst_life\tlast_life\tended\tdistance\tid\n";
+            }
+            auto now=std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+            std::tm local{};localtime_s(&local,&now);
+            out<<std::put_time(&local,"%Y-%m-%d %H:%M:%S")<<std::fixed<<std::setprecision(2)
+               <<'\t'<<k.seconds<<'\t'<<k.untargetable<<'\t'<<k.rarity<<'\t'<<MonsterNames::key(k.path)<<'\t'<<k.area
+               <<'\t'<<k.level<<'\t'<<k.maxHp<<'\t'<<k.maxEs<<'\t'<<k.firstHp<<'\t'<<k.lastHp
+               <<'\t'<<(k.gone?"gone":"zero")<<'\t'<<k.distance<<'\t'<<k.id<<'\n';
+        }
     }
     Profiles profiles;
     int tab=2;
@@ -703,7 +766,7 @@ struct Overlay {
     }
     std::unordered_map<uint32_t,Status> cache;
     std::unordered_map<uint32_t,TargetHint> hints;
-    void clear() { panelSignal.set(false);panelFilter={};resetMeter();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
+    void clear() { panelSignal.set(false);panelFilter={};resetMeter();killTimer.clear();selfTotal=selfUsable=0; cache.clear(); hints.clear(); visible=overlaps=0; }
     uint64_t area=0,frame=0;
     unsigned visible=0,overlaps=0;
     void settings(fs::path dir,bool save) {
@@ -723,6 +786,7 @@ struct Overlay {
             auto& p=opt.panels;
             out<<"\nPanels "<<p.ritual<<' '<<p.stash<<' '<<p.vendor<<' '<<p.inventory<<' '<<p.tree<<' '<<p.atlas;
             opt.effects.save(out);
+            out<<"\nTTK "<<opt.showTtk<<' '<<opt.ttkRarities;
         } else {
             Options v;
             std::ifstream in(file);
@@ -774,6 +838,10 @@ struct Overlay {
                     {
                         opt.panels=p;
                         opt.effects.load(in);
+                        bool ttk;int rarities;
+                        if(in>>key>>ttk>>rarities && key=="TTK" && rarities>=0 && rarities<=15) {
+                            opt.showTtk=ttk;opt.ttkRarities=rarities;
+                        }
                     }
                 }
                 else for(auto& g:profiles.groups){g.offset=opt.offset-Style::legacyDefault;g.damaged=opt.damaged;}
@@ -953,6 +1021,15 @@ struct Overlay {
             meter.sample(snap.Entities,now,snap.IsPaused,opt.dpsSeconds,opt.dpsTenths,opt.dpsIdleSeconds);
             drawMeter(ImGui::GetMainViewport());
         } else resetMeter();
+        if(opt.showTtk && !snap.IsTown && !snap.IsHideout) {
+            killTimer.sample(snap.Entities,snap.Player,snap.CurrentAreaName,snap.CurrentAreaLevel,now,snap.IsPaused,[&](const Entity& e){
+                if(e.IsSleeping || e.EntityState==EntityState::PinnacleBossHidden)return true;
+                auto flags=e.Components.Targetable?ctx->Components.ReadTargetable(e.Components.Targetable):Targetable{};
+                return flags.Valid && (!flags.IsTargetable || flags.HiddenFromPlayer);
+            });
+            logKills(dir);
+            drawTtk(ImGui::GetMainViewport(),dir);
+        } else killTimer.clear();
         playerId=snap.Player.Id;
         bool hidePanels=panelFilter.hide(ctx,opt.panels,snap.IsSkillTreeVisible,now);
         panelSignal.set(hidePanels);
@@ -1437,11 +1514,27 @@ struct Overlay {
                 }
                 changed|=slider("Idle delay",opt.dpsIdleSeconds,1,10,"%d s");
                 ImGui::TextDisabled("After this long without damage, the last active DPS appears in red.");
+                ImGui::EndDisabled();
+                ImGui::Separator();
+                changed|=ImGui::Checkbox("Show time to kill (TTK)",&opt.showTtk);
+                ImGui::BeginDisabled(!opt.showTtk);
+                static constexpr const char* rarities[]={"Normal","Magic","Rare","Unique"};
+                for(int i=0;i<4;++i) {
+                    if(i)ImGui::SameLine();
+                    ImGui::PushID(i);
+                    bool on=opt.ttkRarities>>i&1;
+                    if(ImGui::Checkbox(rarities[i],&on)){opt.ttkRarities^=1<<i;changed=true;}
+                    ImGui::PopID();
+                }
+                ImGui::TextWrapped("Time from the first damage to the death of the last killed enemy of the ticked rarities. Phases without damage count, a paused game does not. Point at the line in game for name, rarity and map.");
+                ImGui::EndDisabled();
+                ImGui::Separator();
+                ImGui::BeginDisabled(!opt.showDps && !opt.showTtk);
                 changed|=slider("From right",opt.right,0,6000);
                 changed|=slider("From bottom",opt.bottom,0,1440);
                 changed|=slider("Number size",opt.dpsFont,10,48);
                 ImGui::TextDisabled("Distances scale with screen height from 1440p.");
-                if(ImGui::Button("Reset DPS position")){opt.right=580;opt.bottom=176;changed=true;}
+                if(ImGui::Button("Reset position")){opt.right=580;opt.bottom=176;changed=true;}
                 ImGui::EndDisabled();
                 ImGui::EndTabItem();
             }
