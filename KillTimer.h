@@ -13,6 +13,40 @@ struct KillTimer {
     struct Point { double time;int hp,es;bool locked; };
     static constexpr double pointEvery=.095; // About 0.1 s, just under it so that no frame is missed.
     static constexpr size_t maxPoints=9000;  // 15 minutes.
+    // Buffs, debuffs and stats of a unique enemy: everything at the first hit, then only changes.
+    struct Value {
+        int value=0,effect=0;
+        float left=0;
+    };
+    struct Change {
+        double time;
+        char kind,action; // kind: b buff, s stat, t stat from buffs. action: + new, = changed, - gone.
+        std::string name;
+        Value value;
+    };
+    static constexpr size_t maxChanges=20000;
+    using State=std::map<std::pair<char,std::string>,Value>;
+    struct History {
+        State now;
+        std::vector<Change> changes;
+        int reads=0;
+        double spent=0,slowest=0; // Milliseconds.
+        void update(double time,State&& next) {
+            for(auto& [key,v]:next) {
+                auto old=now.find(key);
+                if(old==now.end())add(time,key,'+',v);
+                // The remaining time always runs down, so it is no change.
+                else if(old->second.value!=v.value || old->second.effect!=v.effect)add(time,key,'=',v);
+            }
+            for(auto& [key,v]:now)if(!next.contains(key))add(time,key,'-',{});
+            now=std::move(next);
+        }
+    private:
+        void add(double time,const std::pair<char,std::string>& key,char action,const Value& v) {
+            if(changes.size()<maxChanges)changes.push_back({time,key.first,action,key.second,v});
+        }
+    };
+    struct NoState { bool operator()(const Entity&,State&) const {return false;} };
     struct Kill {
         uint32_t id=0;
         uint64_t order=0; // 0: no kill yet
@@ -24,6 +58,7 @@ struct KillTimer {
         std::wstring path;
         std::string area;
         std::vector<Point> curve;
+        History history;
     };
     struct Track {
         int hp=0,es=0,maxHp=0,maxEs=0,firstHp=0,rarity=0;
@@ -34,6 +69,7 @@ struct KillTimer {
         uint64_t seen=0;
         std::wstring path;
         std::vector<Point> curve;
+        History history;
     };
     std::unordered_map<uint32_t,Track> tracks;
     Kill last[4];           // Latest kill of each rarity. Survives area changes.
@@ -52,9 +88,10 @@ struct KillTimer {
         return best;
     }
     // locked(entity) tells whether a unique enemy cannot be targeted right now.
-    template<class Locked>
+    // read(entity,state) fills in its buffs and stats, or returns false when it cannot.
+    template<class Locked,class Read=NoState>
     void sample(const std::vector<Entity>& entities,const Entity& player,const std::string& area,int level,
-                Clock::time_point now,bool paused,Locked&& locked) {
+                Clock::time_point now,bool paused,Locked&& locked,Read&& read={}) {
         fresh.clear();
         double step=wall==Clock::time_point{}?0:std::chrono::duration<double>(now-wall).count();
         wall=now;
@@ -93,8 +130,17 @@ struct KillTimer {
                 const bool untargetable=locked(e);
                 if(untargetable)t.untargetable+=step;
                 const double time=clock-t.start;
-                if(t.curve.size()<maxPoints && (t.curve.empty() || time-t.curve.back().time>=pointEvery))
+                if(t.curve.size()<maxPoints && (t.curve.empty() || time-t.curve.back().time>=pointEvery)) {
                     t.curve.push_back({time,t.hp,t.es,untargetable});
+                    State state;
+                    auto began=Clock::now();
+                    if(read(e,state)) {
+                        t.history.update(time,std::move(state));
+                        double ms=std::chrono::duration<double,std::milli>(Clock::now()-began).count();
+                        ++t.history.reads;t.history.spent+=ms;
+                        t.history.slowest=std::max(t.history.slowest,ms);
+                    }
+                }
             }
         }
         for(auto it=tracks.begin();it!=tracks.end();) {
@@ -141,6 +187,7 @@ private:
         if(t.rarity==3) {
             k.curve=t.curve; // Copied, as the enemy may return and go on.
             k.curve.push_back({k.seconds,t.hp,t.es,false});
+            k.history=t.history;
         }
         fresh.push_back(std::move(k));
     }

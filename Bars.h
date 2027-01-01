@@ -698,20 +698,56 @@ struct Overlay {
         for(int i=0;i<3;++i)
             dl->AddText(ImGui::GetFont(),size,{std::round(x+pad),std::round(y+pad+i*line)},colors[i],rows[i].c_str());
     }
-    // A unique enemy's life about every 0.1 s. The columns time and id match the kill in ttk.log.
-    void logCurve(const fs::path& dir,const KillTimer::Kill& k,const std::tm& local) {
-        if(k.curve.empty())return;
+    // Logs of one unique kill. Their columns time and id match the kill in ttk.log.
+    static bool openLog(std::ofstream& out,const fs::path& dir,const std::string& name,const char* header) {
         std::error_code failed;
-        auto file=dir/"ttk_life.log";
+        auto file=dir/(name+".log");
         auto size=fs::file_size(file,failed);
         if(!failed && size>5000000) { // Keep one older file, so at most about 10 MB.
-            fs::rename(file,dir/"ttk_life.old.log",failed);
-            if(failed)return;
+            fs::rename(file,dir/(name+".old.log"),failed);
+            if(failed)return false;
             size=0;
         }
-        std::ofstream out(file,std::ios::app);
+        out.open(file,std::ios::app);
         out.imbue(std::locale::classic());
-        if(failed || !size)out<<"time\tid\tfight_s\tlife\tshield\tuntargetable\n";
+        if(failed || !size)out<<header;
+        return true;
+    }
+    // Its buffs, debuffs and stats: all at the first hit, then each change. Stats only have the game's number.
+    void logState(const fs::path& dir,const KillTimer::Kill& k,const std::tm& local) {
+        auto& h=k.history;
+        std::ofstream out;
+        if(!h.reads || !openLog(out,dir,"ttk_state","time\tid\tfight_s\tkind\tname\tchange\tvalue\teffectiveness\tleft_s\n"))return;
+        auto row=[&](double time)->std::ostream& {
+            return out<<std::put_time(&local,"%Y-%m-%d %H:%M:%S")<<'\t'<<k.id<<'\t'<<std::fixed<<std::setprecision(3)<<time<<'\t';
+        };
+        for(auto& c:h.changes) {
+            row(c.time)<<(c.kind=='b'?"buff":c.kind=='s'?"stat":"buff_stat")<<'\t'<<c.name<<'\t'
+                <<(c.action=='+'?"new":c.action=='-'?"gone":"changed")<<'\t'<<c.value.value<<'\t';
+            if(c.kind=='b' && c.action!='-')out<<c.value.effect<<'\t'<<c.value.left;
+            else out<<'\t';
+            out<<'\n';
+        }
+        // What the reading cost: number of reads, then milliseconds.
+        row(k.seconds)<<"cost\treads\t\t"<<h.reads<<"\t\t\n";
+        row(k.seconds)<<"cost\taverage_ms\t\t"<<h.spent/h.reads<<"\t\t\n";
+        row(k.seconds)<<"cost\tslowest_ms\t\t"<<h.slowest<<"\t\t\n";
+    }
+    static bool readState(const Context* ctx,const Entity& e,KillTimer::State& state) {
+        auto& c=e.Components;
+        if(c.Stats) {
+            for(auto& s:ctx->Components.EnumerateStats(c.Stats))
+                state[{s.Source==StatSource::Items?'s':'t',std::to_string(s.Key)}]={s.Value};
+            if(state.empty())return false; // A failed read, not an enemy that lost all its stats.
+        }
+        if(c.Buffs)for(auto& b:ctx->Components.EnumerateAggregatedBuffs(c.Buffs))
+            state[{'b',b.Name}]={b.Charges,b.Effectiveness,b.TimeLeft};
+        return c.Stats || c.Buffs;
+    }
+    // Its life about every 0.1 s.
+    void logCurve(const fs::path& dir,const KillTimer::Kill& k,const std::tm& local) {
+        std::ofstream out;
+        if(k.curve.empty() || !openLog(out,dir,"ttk_life","time\tid\tfight_s\tlife\tshield\tuntargetable\n"))return;
         for(auto& p:k.curve)
             out<<std::put_time(&local,"%Y-%m-%d %H:%M:%S")<<'\t'<<k.id<<'\t'<<std::fixed<<std::setprecision(3)<<p.time
                <<'\t'<<p.hp<<'\t'<<p.es<<'\t'<<p.locked<<'\n';
@@ -738,6 +774,7 @@ struct Overlay {
                <<'\t'<<k.level<<'\t'<<k.maxHp<<'\t'<<k.maxEs<<'\t'<<k.firstHp<<'\t'<<k.lastHp
                <<'\t'<<(k.gone?"gone":"zero")<<'\t'<<k.distance<<'\t'<<k.id<<'\n';
             logCurve(dir,k,local);
+            logState(dir,k,local);
         }
     }
     Profiles profiles;
@@ -1069,7 +1106,7 @@ struct Overlay {
                 if(e.IsSleeping || e.EntityState==EntityState::PinnacleBossHidden)return true;
                 auto flags=e.Components.Targetable?ctx->Components.ReadTargetable(e.Components.Targetable):Targetable{};
                 return flags.Valid && (!flags.IsTargetable || flags.HiddenFromPlayer);
-            });
+            },[&](const Entity& e,KillTimer::State& state){return readState(ctx,e,state);});
             logKills(dir);
             drawTtk(ImGui::GetMainViewport(),dir);
         } else killTimer.clear();

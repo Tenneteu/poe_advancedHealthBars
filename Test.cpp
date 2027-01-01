@@ -72,6 +72,42 @@ int main(int argc,char** argv) {
             CHECK(close(unique.curve[0].time,0) && unique.curve[0].hp==9000 && close(unique.curve[5].time,.5) && unique.curve[5].hp==8000 && unique.curve[5].locked);
             CHECK(close(unique.curve.back().time,1.05) && unique.curve.back().hp==0);
         }
+        // Buffs and stats: all at the first hit, then changes only. A failed read and the running time change nothing.
+        {
+            k.clear();player.CurrentHP=100;list={make(30,3,40)};
+            int step=0,called=0;
+            auto sample=[&](auto offset){k.sample(list,player,"Crypt",79,t+offset,false,[](const Entity&){return false;},
+                [&](const Entity&,bars::KillTimer::State& s){
+                    ++called;
+                    if(step==2)return false;
+                    s[{'s',"302"}]={step>=1?-52:0};
+                    s[{'b',"shield_phase"}]={1,1,9.f-step};
+                    if(step==1 || step==3)s[{'b',"curse"}]={1,1,5};
+                    return true;
+                });};
+            sample(300s);CHECK(!called);
+            list[0].CurrentHP=9000;sample(301s);sample(301050ms);CHECK(called==1);
+            for(step=1;step<5;++step)sample(301s+step*100ms);
+            list[0].CurrentHP=0;sample(302s);
+            auto& h=k.fresh.at(0).history;auto& c=h.changes;
+            CHECK(called==5 && h.reads==4 && c.size()==5 && k.latest(8)->history.changes.empty());
+            CHECK(c[0].action=='+' && c[0].name=="shield_phase" && c[1].name=="302" && c[1].value.value==0 && close(c[1].time,0));
+            CHECK(c[2].action=='+' && c[2].name=="curse" && close(c[2].time,.1));
+            CHECK(c[3].action=='=' && c[3].name=="302" && c[3].value.value==-52);
+            CHECK(c[4].action=='-' && c[4].name=="curse" && close(c[4].time,.4));
+            // Cost of the comparison alone, with more values than a boss has.
+            bars::KillTimer::History many;
+            auto began=Clock::now();
+            for(int i=0;i<1000;++i) {
+                bars::KillTimer::State s;
+                for(int j=0;j<300;++j)s[{'s',std::to_string(j)}]={j<3?i:j};
+                many.update(i*.1,std::move(s));
+            }
+            auto us=std::chrono::duration<double,std::micro>(Clock::now()-began).count()/1000;
+            CHECK(many.changes.size()==300+999*3);
+            std::cout<<"PASS - buff and stat history, "<<us<<" us per comparison of 300 values\n";
+            k.clear();
+        }
         // Never damaged, friendly and invalid entities never count.
         k.clear();kills=k.kills;list={make(9,3,18),make(10,3,19)};list[1].EntityState=EntityState::MonsterFriendly;
         at(130s);list[1].CurrentHP=5;at(131s);list.clear();at(132s);at(133s);CHECK(k.kills==kills);
@@ -741,6 +777,18 @@ int main(int argc,char** argv) {
             CHECK(text.starts_with("time\tid\tfight_s") && text.find("\t603\t0.000\t900\t50\t0")!=std::string::npos && text.find("\t603\t0.100\t800\t0\t1")!=std::string::npos);
             auto kills=read("ttk.log");
             CHECK(kills.find(text.substr(text.find('\n')+1,19))!=std::string::npos);
+            CHECK(!std::filesystem::exists(tmp/"ttk_state.log")); // Nothing was read.
+            auto& h=o.killTimer.fresh[0].history;
+            h.update(0,{{{'b',"curse"},{1,2,5}},{{'s',"302"},{-52}}});
+            h.update(.2,{{{'s',"302"},{0}}});
+            h.reads=2;h.spent=.5;h.slowest=.4;
+            o.logKills(tmp);
+            auto state=read("ttk_state.log");
+            CHECK(state.starts_with("time\tid\tfight_s\tkind") && state.find("\t603\t0.000\tbuff\tcurse\tnew\t1\t2\t5.000")!=std::string::npos);
+            CHECK(state.find("\t603\t0.000\tstat\t302\tnew\t-52\t")!=std::string::npos && state.find("\t0.200\tstat\t302\tchanged\t0\t")!=std::string::npos);
+            CHECK(state.find("\t0.200\tbuff\tcurse\tgone\t")!=std::string::npos && state.find("\tcost\taverage_ms\t\t0.250\t")!=std::string::npos);
+            h={};std::filesystem::remove(tmp/"ttk_state.log");
+            std::filesystem::remove(tmp/"ttk_life.log");o.logKills(tmp);
             std::filesystem::resize_file(tmp/"ttk_life.log",5000001);
             o.logKills(tmp);
             CHECK(std::filesystem::file_size(tmp/"ttk_life.old.log")==5000001 && read("ttk_life.log")==text);
@@ -751,6 +799,26 @@ int main(int argc,char** argv) {
         CHECK(!restored.opt.showTtk && restored.opt.ttkRarities==5);
         std::filesystem::remove(tmp/"ttk.log");std::filesystem::remove(tmp/"bars.ini");std::filesystem::remove(tmp);
         std::cout<<"PASS - time to kill line, tooltip, log and settings\n";
+    }
+    {
+        // Reading a boss through the plugin interface. Without any stats the read counts as failed.
+        static bool empty=false;
+        HostAbi mock=host;
+        mock.components.enumerate_stats=[](uintptr_t addr,PsdkStatVisitorFn cb,void* u){
+            if(empty || addr!=70)return;
+            cb(302,-52,PSDK_STAT_SOURCE_ITEMS,u);cb(302,7,PSDK_STAT_SOURCE_BUFFS,u);
+        };
+        mock.enumerate_buffs_aggregated=[](uintptr_t addr,PsdkBuffVisitorFn cb,void* u){
+            BuffAbi b{};b.name_addr=2;b.charges=3;b.effectiveness=4;b.time_left=5;if(addr==71)cb(&b,u);
+        };
+        PluginSDK::Context ctx{};ctx.Components.Init(&mock.components,&mock);
+        Entity e{};bars::KillTimer::State s;
+        CHECK(!bars::Overlay::readState(&ctx,e,s));
+        e.Components.Stats=70;e.Components.Buffs=71;
+        CHECK(bars::Overlay::readState(&ctx,e,s) && s.size()==3);
+        CHECK((s[{'s',"302"}].value==-52 && s[{'t',"302"}].value==7 && s[{'b',"Decay"}].value==3 && s[{'b',"Decay"}].effect==4));
+        s.clear();empty=true;CHECK(!bars::Overlay::readState(&ctx,e,s));
+        std::cout<<"PASS - boss buffs and stats through the plugin interface\n";
     }
     {
         // Delirium helpers never get a bar. A normal monster at the same spot always keeps its own.

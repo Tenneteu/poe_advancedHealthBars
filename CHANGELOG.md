@@ -2,6 +2,11 @@
 
 What changed for the user, one section per version from now on. POEFixer shows it with the update, and a release without it fails.
 
+## 1.0.0
+
+- New: for every counted unique kill, the enemy's buffs, debuffs and stats, resistances included, are saved to `ttk_state.log` in the plugin folder. It holds everything at the first hit and then every change, so you can see what slowed down your damage.
+- Stats only have the game's internal number, not a name.
+
 ## 0.9.0
 
 - New: for every counted unique kill, the enemy's life over the fight is saved about every 0.1 seconds to `ttk_life.log` in the plugin folder. This shows the steady damage and any pauses, not only the total time.
