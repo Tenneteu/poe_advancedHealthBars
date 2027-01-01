@@ -61,6 +61,17 @@ int main(int argc,char** argv) {
         for(auto& e:list)e.CurrentHP=5000;
         at(121s);list.pop_back();at(122s);at(123s);CHECK(k.kills==kills);
         list[0].CurrentHP=0;at(124s);CHECK(k.kills==kills+1 && close(k.latest(8)->seconds,3));
+        // The life curve: one point about every 0.1 s, the end included, uniques only, and whole after a phase.
+        k.clear();list={make(20,3,30),make(21,2,31)};at(200s);
+        for(int i=0;i<=20;++i){for(auto& e:list)e.CurrentHP=9000-i*100;locked=i==10;at(201s+i*50ms);}
+        locked=false;for(auto& e:list)e.CurrentHP=0;at(202050ms);
+        {
+            CHECK(k.fresh.size()==2);
+            auto& unique=k.fresh[k.fresh[0].rarity==3?0:1];auto& rare=k.fresh[k.fresh[0].rarity==3?1:0];
+            CHECK(rare.curve.empty() && unique.curve.size()==12 && !k.latest(8)->curve.size());
+            CHECK(close(unique.curve[0].time,0) && unique.curve[0].hp==9000 && close(unique.curve[5].time,.5) && unique.curve[5].hp==8000 && unique.curve[5].locked);
+            CHECK(close(unique.curve.back().time,1.05) && unique.curve.back().hp==0);
+        }
         // Never damaged, friendly and invalid entities never count.
         k.clear();kills=k.kills;list={make(9,3,18),make(10,3,19)};list[1].EntityState=EntityState::MonsterFriendly;
         at(130s);list[1].CurrentHP=5;at(131s);list.clear();at(132s);at(133s);CHECK(k.kills==kills);
@@ -720,6 +731,21 @@ int main(int argc,char** argv) {
         while(std::getline(log,row)){++lines;line=row;}
         log.close();
         CHECK(lines==3 && line.find("\t83.40\t0.00\t3\tMetadata/Monsters/Test/BossMap\tCrypt\t")!=std::string::npos);
+        {
+            CHECK(!std::filesystem::exists(tmp/"ttk_life.log"));
+            auto read=[&](const char* name){std::ifstream in(tmp/name,std::ios::binary);return std::string((std::istreambuf_iterator<char>(in)),{});};
+            o.killTimer.fresh={kill};o.killTimer.fresh[0].id=603;
+            o.killTimer.fresh[0].curve={{0,900,50,false},{.1,800,0,true}};
+            o.logKills(tmp);
+            auto text=read("ttk_life.log");
+            CHECK(text.starts_with("time\tid\tfight_s") && text.find("\t603\t0.000\t900\t50\t0")!=std::string::npos && text.find("\t603\t0.100\t800\t0\t1")!=std::string::npos);
+            auto kills=read("ttk.log");
+            CHECK(kills.find(text.substr(text.find('\n')+1,19))!=std::string::npos);
+            std::filesystem::resize_file(tmp/"ttk_life.log",5000001);
+            o.logKills(tmp);
+            CHECK(std::filesystem::file_size(tmp/"ttk_life.old.log")==5000001 && read("ttk_life.log")==text);
+            std::filesystem::remove(tmp/"ttk_life.log");std::filesystem::remove(tmp/"ttk_life.old.log");
+        }
         o.opt.showTtk=false;o.opt.ttkRarities=5;o.settings(tmp,true);
         bars::Overlay restored;restored.settings(tmp,false);
         CHECK(!restored.opt.showTtk && restored.opt.ttkRarities==5);

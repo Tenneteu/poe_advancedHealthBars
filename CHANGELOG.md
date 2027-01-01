@@ -2,6 +2,10 @@
 
 What changed for the user, one section per version from now on. POEFixer shows it with the update, and a release without it fails.
 
+## 0.9.0
+
+- New: for every counted unique kill, the enemy's life over the fight is saved about every 0.1 seconds to `ttk_life.log` in the plugin folder. This shows the steady damage and any pauses, not only the total time.
+
 ## 0.8.2
 
 - Changed: only the bars of Delirium's hidden helpers are removed now. Normal monsters keep their bar, even when they stand right on a rare or unique enemy.

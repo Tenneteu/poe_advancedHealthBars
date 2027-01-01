@@ -698,6 +698,24 @@ struct Overlay {
         for(int i=0;i<3;++i)
             dl->AddText(ImGui::GetFont(),size,{std::round(x+pad),std::round(y+pad+i*line)},colors[i],rows[i].c_str());
     }
+    // A unique enemy's life about every 0.1 s. The columns time and id match the kill in ttk.log.
+    void logCurve(const fs::path& dir,const KillTimer::Kill& k,const std::tm& local) {
+        if(k.curve.empty())return;
+        std::error_code failed;
+        auto file=dir/"ttk_life.log";
+        auto size=fs::file_size(file,failed);
+        if(!failed && size>5000000) { // Keep one older file, so at most about 10 MB.
+            fs::rename(file,dir/"ttk_life.old.log",failed);
+            if(failed)return;
+            size=0;
+        }
+        std::ofstream out(file,std::ios::app);
+        out.imbue(std::locale::classic());
+        if(failed || !size)out<<"time\tid\tfight_s\tlife\tshield\tuntargetable\n";
+        for(auto& p:k.curve)
+            out<<std::put_time(&local,"%Y-%m-%d %H:%M:%S")<<'\t'<<k.id<<'\t'<<std::fixed<<std::setprecision(3)<<p.time
+               <<'\t'<<p.hp<<'\t'<<p.es<<'\t'<<p.locked<<'\n';
+    }
     // One line per counted kill, to compare runs and to check the timing against the game.
     void logKills(const fs::path& dir) {
         if(dir.empty() || killTimer.fresh.empty())return;
@@ -719,6 +737,7 @@ struct Overlay {
                <<'\t'<<k.seconds<<'\t'<<k.untargetable<<'\t'<<k.rarity<<'\t'<<MonsterNames::key(k.path)<<'\t'<<k.area
                <<'\t'<<k.level<<'\t'<<k.maxHp<<'\t'<<k.maxEs<<'\t'<<k.firstHp<<'\t'<<k.lastHp
                <<'\t'<<(k.gone?"gone":"zero")<<'\t'<<k.distance<<'\t'<<k.id<<'\n';
+            logCurve(dir,k,local);
         }
     }
     Profiles profiles;

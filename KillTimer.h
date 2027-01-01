@@ -9,6 +9,10 @@ struct KillTimer {
     // left instead of reaching 0. Gone for this long while near the player is a kill.
     static constexpr double goneAfter=.3;
     static constexpr float nearby=90;
+    // Life over the fight, for unique enemies only.
+    struct Point { double time;int hp,es;bool locked; };
+    static constexpr double pointEvery=.095; // About 0.1 s, just under it so that no frame is missed.
+    static constexpr size_t maxPoints=9000;  // 15 minutes.
     struct Kill {
         uint32_t id=0;
         uint64_t order=0; // 0: no kill yet
@@ -19,6 +23,7 @@ struct KillTimer {
         uintptr_t life=0;
         std::wstring path;
         std::string area;
+        std::vector<Point> curve;
     };
     struct Track {
         int hp=0,es=0,maxHp=0,maxEs=0,firstHp=0,rarity=0;
@@ -28,6 +33,7 @@ struct KillTimer {
         bool done=false,away=false;
         uint64_t seen=0;
         std::wstring path;
+        std::vector<Point> curve;
     };
     std::unordered_map<uint32_t,Track> tracks;
     Kill last[4];           // Latest kill of each rarity. Survives area changes.
@@ -83,7 +89,13 @@ struct KillTimer {
                 t.done=false;
                 if(last[t.rarity].id==e.Id)last[t.rarity]={};
             }
-            if(t.rarity==3 && locked(e))t.untargetable+=step;
+            if(t.rarity==3) {
+                const bool untargetable=locked(e);
+                if(untargetable)t.untargetable+=step;
+                const double time=clock-t.start;
+                if(t.curve.size()<maxPoints && (t.curve.empty() || time-t.curve.back().time>=pointEvery))
+                    t.curve.push_back({time,t.hp,t.es,untargetable});
+            }
         }
         for(auto it=tracks.begin();it!=tracks.end();) {
             auto& t=it->second;
@@ -126,6 +138,10 @@ private:
         k.rarity=t.rarity;k.level=level;k.maxHp=t.maxHp;k.maxEs=t.maxEs;k.firstHp=t.firstHp;k.lastHp=t.hp;
         k.distance=distance(t,player);k.gone=gone;k.life=t.life;k.path=t.path;k.area=area;
         last[t.rarity]=k;
+        if(t.rarity==3) {
+            k.curve=t.curve; // Copied, as the enemy may return and go on.
+            k.curve.push_back({k.seconds,t.hp,t.es,false});
+        }
         fresh.push_back(std::move(k));
     }
 };

@@ -1,4 +1,4 @@
-# Advanced Health Bars 0.8.2
+# Advanced Health Bars 0.9.0
 
 A local POEFixer overlay with enemy life, shield, debuff icons, Wither counts and an experimental Soulrend estimate. This repository starts at 0.4.0.
 
@@ -33,7 +33,7 @@ The SDK does not provide a direct link between the native bar and an entity. UI 
 
 ## Tagged releases
 
-Push a version tag matching the plugin version (for example `v0.8.2`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with its section of CHANGELOG.md as release notes. The workflow never needs local settings, captures or game files.
+Push a version tag matching the plugin version (for example `v0.9.0`) to run the Windows build and synthetic tests. GitHub Actions validates the ZIP layout and publishes it with its section of CHANGELOG.md as release notes. The workflow never needs local settings, captures or game files.
 
 ## Panels
 
@@ -84,6 +84,8 @@ The **TTK** line shows how long the last killed enemy took. In the **DPS** tab, 
 - An enemy that dies in one hit may not be counted. The game data updates about every 0.1 seconds, which is also the accuracy.
 
 Names come from POEFixer's English text catalog. Rare monsters show their monster type. Every counted kill is added to `ttk.log` in the plugin folder, up to 1 MB. It also lists how long a unique enemy could not be targeted.
+
+For unique kills, `ttk_life.log` next to it holds the enemy's life and shield about every 0.1 seconds of the fight. `time` and `id` match the line in `ttk.log`. At 5 MB it is moved to `ttk_life.old.log`, which replaces the older one.
 
 ## Debuffs only
 
